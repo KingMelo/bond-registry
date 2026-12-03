@@ -88,7 +88,7 @@ html.lk-js [data-rise] { opacity: 0; }
 }
 /* The name on the left; the links together on the right, each the width a link had before. */
 .lk-divide .lkx-nav .lkx-navbrand { flex: none; width: calc(var(--d-split) / 5); }
-.lk-divide .lkx-navlinks { display: flex; align-items: stretch; margin-left: auto; width: calc(var(--d-split) * 4 / 5); }
+.lk-divide .lkx-navlinks { display: flex; align-items: stretch; margin-left: auto; width: calc(var(--d-split) * 2 / 5); }
 .lk-divide .lkx-navlinks .lkx-navcell { border-right: 0; border-left: 1px solid var(--d-line); }
 .lk-divide .lkx-navcell {
   display: flex; flex: 1 0 0; min-width: 0; align-items: center; justify-content: center;
@@ -96,6 +96,25 @@ html.lk-js [data-rise] { opacity: 0; }
   white-space: nowrap; pointer-events: auto; cursor: pointer;
 }
 .lk-divide .lkx-navcell:hover { background: rgba(255, 255, 255, 0.16); }
+/* Collateral: a cell that opens a menu of the bond registry's three ways in. */
+.lk-divide .lkx-navdrop { position: relative; padding: 0; }
+.lk-divide .lkx-navdropbtn {
+  display: flex; align-items: center; justify-content: center; gap: 0.4em; width: 100%; height: 100%;
+  padding: var(--d-nav-py) var(--d-nav-px); background: none; border: 0; color: inherit; font: inherit; line-height: 1; cursor: pointer;
+}
+.lk-divide .lkx-navdropbtn:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+.lk-divide .lkx-caret { font-size: 0.7em; transition: transform 0.15s ease; }
+.lk-divide .lkx-navmenu {
+  position: absolute; top: 100%; right: -1px; min-width: calc(100% + 1px); display: none; flex-direction: column;
+  background: rgba(10, 20, 30, 0.96); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  border: 1px solid var(--d-line); border-top: 0; z-index: 5;
+}
+.lk-divide .lkx-navdrop.open .lkx-navmenu { display: flex; }
+.lk-divide .lkx-navdrop.open .lkx-caret { transform: rotate(180deg); }
+@media (hover: hover) { .lk-divide .lkx-navdrop:hover .lkx-navmenu { display: flex; } }
+.lk-divide .lkx-navmenu a { padding: var(--d-nav-py) var(--d-nav-px); white-space: nowrap; pointer-events: auto; }
+.lk-divide .lkx-navmenu a + a { border-top: 1px solid var(--d-line); }
+.lk-divide .lkx-navmenu a:hover, .lk-divide .lkx-navmenu a:focus-visible { background: rgba(255, 255, 255, 0.16); outline: none; }
 .lk-divide .lk-brand { gap: var(--d-brand-gap); font-size: inherit; font-weight: 400; letter-spacing: 0; }
 .lk-divide .lk-mark { width: var(--d-mark); height: var(--d-mark); border-width: 1px; border-color: #fff; }
 
@@ -186,7 +205,7 @@ html.lk-js [data-rise] { opacity: 0; }
     --d-gap-a: 48px; --d-gap-b: 36px; --d-ring: 392px;
   }
   .lk-divide .lkx-nav .lkx-navbrand { flex: 1 0 0; width: auto; border-right: 1px solid var(--d-line); }
-  .lk-divide .lkx-navlinks { flex: 4 0 0; width: auto; margin-left: 0; }
+  .lk-divide .lkx-navlinks { flex: 2 0 0; width: auto; margin-left: 0; }
   .lk-divide .lkx-navlinks .lkx-navcell:first-child { border-left: 0; }
   .lk-divide .lkx-cols { flex-direction: column; }
   .lk-divide .lkx-colcopy { width: 100%; flex: none; }
@@ -245,10 +264,15 @@ html.lk-js [data-rise] { opacity: 0; }
           <span class="lk-brand"><span class="lk-mark" aria-hidden="true"></span><span>Omni<span class="lk-wide">-Stance</span></span></span>
       </a>
       <div class="lkx-navlinks">
-        <a class="lkx-navcell" href="/assignee">Assignees</a>
-        <a class="lkx-navcell" href="__ISSUER_URL__">Issuers</a>
-        <a class="lkx-navcell" href="__RECORDS_URL__">Records</a>
-        <a class="lkx-navcell" href="/assignee#verify">Verify</a>
+        <a class="lkx-navcell" href="__RECORDS_URL__">Marketplace</a>
+        <div class="lkx-navcell lkx-navdrop">
+          <button class="lkx-navdropbtn" type="button" aria-expanded="false" aria-controls="lkCollateral">Collateral<span class="lkx-caret" aria-hidden="true">▾</span></button>
+          <div class="lkx-navmenu" id="lkCollateral">
+            <a href="/assignee">Assignees</a>
+            <a href="__ISSUER_URL__">Issuers</a>
+            <a href="/assignee#verify">Verify</a>
+          </div>
+        </div>
       </div>
     </nav>
 
@@ -270,7 +294,7 @@ html.lk-js [data-rise] { opacity: 0; }
           <div class="lkx-cta" data-rise="4">
             <a class="lk-pill lk-pill-dark" href="/assignee">Assignee sign in</a>
             <a class="lk-pill lk-pill-ghost" href="__ISSUER_URL__">Issuer sign in</a>
-            <a class="lk-pill lk-pill-ghost" href="__RECORDS_URL__">Look up a record</a>
+            <a class="lk-pill lk-pill-ghost" href="__RECORDS_URL__/lookup">Look up a record</a>
           </div>
         </div>
       </div>
@@ -299,6 +323,18 @@ html.lk-js [data-rise] { opacity: 0; }
   </div>
 </div>
 
+<script>
+// Collateral's menu: opens on click or tap (and on hover where there's a mouse); Escape or a click elsewhere closes it.
+(() => {
+  const drop = document.querySelector(".lkx-navdrop"), btn = drop && drop.querySelector(".lkx-navdropbtn");
+  if (!btn) return;
+  const set = (open) => { drop.classList.toggle("open", open); btn.setAttribute("aria-expanded", String(open)); };
+  btn.addEventListener("click", (e) => { e.stopPropagation(); set(!drop.classList.contains("open")); });
+  document.addEventListener("click", (e) => { if (!drop.contains(e.target)) set(false); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && drop.classList.contains("open")) { set(false); btn.focus(); } });
+  drop.addEventListener("focusout", (e) => { if (!drop.contains(e.relatedTarget)) set(false); });
+})();
+</script>
 <script>
 (() => {
   const STEP_MS = 45, FROM_Y = 14, TENSION = 220, FRICTION = 26, MASS = 1, PRECISION = 0.01, SUBSTEP = 1 / 240;
