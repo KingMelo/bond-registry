@@ -3,7 +3,7 @@
 // Built only from the register's own tables (never from what a browser sends): the entry, its
 // chain of title back to the bond, the documents' SHA-256 fingerprints, every event with the
 // database's own timestamp, each act the assignee signed with what anyone needs to check that
-// signature again, and the contract as Canton holds it. Each extract is kept under its own number
+// signature again, and the record's NFTs on the XRP Ledger, with links. Each extract is kept under its own number
 // with a SHA-256 of its contents, so the register can later confirm a printed copy is one it made.
 import crypto from "node:crypto";
 import * as holderKeys from "./holder-keys.js";
@@ -46,7 +46,7 @@ function recheck(sig, key) {
 }
 
 /** Everything about record `id`, as of now. */
-export async function build(pool, id, { canton } = {}) {
+export async function build(pool, id, { nfts } = {}) {
   const row = (await pool.query(
     `select a.data, a.created_at, b.data as bond, b.review, i.legal_name, i.code
        from assignments a join bonds b on b.id = a.bond left join issuers i on i.id = b.issuer_id where a.id = $1`, [id])).rows[0];
@@ -88,9 +88,12 @@ export async function build(pool, id, { canton } = {}) {
       response: s.assertion, check: recheck(s, key) });
   }
 
-  let onCanton = null;
-  if (canton?.enabled) {
-    try { onCanton = await canton.recordOnCanton(pool, rec); } catch (e) { onCanton = { error: "Canton couldn't be read when this extract was made: " + e.message }; }
+  // The record's NFTs on the XRP Ledger (live and burned), and its bond's.
+  let xrpl = null;
+  if (nfts?.enabled) {
+    const all = await nfts.historyFor(pool, [rec.id, bond.id]);
+    xrpl = { network: nfts.network, explorer: nfts.explorer, minter: await nfts.minterAddress(),
+      record: all.filter((n) => n.ref === rec.id), bond: all.filter((n) => n.ref === bond.id && !n.burnedAt) };
   }
 
   const entry = Object.fromEntries(Object.entries(rec).filter(([k]) => !NEVER.includes(k)));
@@ -103,13 +106,13 @@ export async function build(pool, id, { canton } = {}) {
     bond: { id: bond.id, title: bond.title || null, total: Number(bond.total), registered: bond.registered || null, assignor: bond.assignor || null,
       instrumentHash: bond.instrumentHash || null, ucc1: bond.ucc1 ? { number: bond.ucc1.number, office: bond.ucc1.office, date: bond.ucc1.date, hash: bond.ucc1.hash } : null,
       review: row.review },
-    record: entry, enteredAt: row.created_at.toISOString(), chain, events, signatures, canton: onCanton,
+    record: entry, enteredAt: row.created_at.toISOString(), chain, events, signatures, xrpl,
   };
 }
 
 /** Makes, keeps and returns a numbered extract of record `id`. */
-export async function make(pool, id, { madeBy, canton }) {
-  const content = await build(pool, id, { canton });
+export async function make(pool, id, { madeBy, nfts }) {
+  const content = await build(pool, id, { nfts });
   if (!content) return null;
   const ex = { id: newId(), madeAt: new Date().toISOString(), madeBy, ...content };
   const digest = digestOf(ex);
@@ -140,11 +143,15 @@ const cssStr = (v) => '"' + String(v).replace(/[\\"]/g, "\\$&").replace(/[\n\r]/
 const ROLE = { RELAYER: "Register (automatic)", ISSUER: "Issuer", HOLDER: "Assignee", LENDER: "Lender", PLATFORM: "Platform", ASSIGNOR: "Assignor", SYSTEM: "Register" };
 
 const rows = (pairs) => '<table class="kv">' + pairs.filter(Boolean).filter(([, v]) => v !== null && v !== undefined && v !== "")
-  .map(([k, v, mono]) => `<tr><th>${esc(k)}</th><td${mono ? ' class="mono"' : ""}>${esc(v)}</td></tr>`).join("") + "</table>";
+  .map(([k, v, mono]) => `<tr><th>${esc(k)}</th><td${mono ? ' class="mono"' : ""}>${v && typeof v === "object" ? `<a href="${esc(v.href)}">${esc(v.text)}</a>` : esc(v)}</td></tr>`).join("") + "</table>";
 
 /** The extract as a self-contained page, laid out for US Letter. */
 export function render(ex, { verifyAt } = {}) {
-  const r = ex.record, c = ex.canton && !ex.canton.error ? ex.canton : null;
+  const r = ex.record, x = ex.xrpl;
+  const net = x?.network === "mainnet" ? "XRP Ledger" : "XRP Ledger testnet";
+  const nftLink = (id) => x.explorer + "/nft/" + id, txLink = (h) => x.explorer + "/transactions/" + h;
+  const holderOf = (n) => n.owner === x.minter ? (n.offerTo ? "the registry, offered to " + n.offerTo : "the registry (" + n.owner + ")") : n.owner;
+  const live = x?.record.find((n) => !n.burnedAt), past = (x?.record || []).filter((n) => n.burnedAt);
   const sigOk = ex.signatures.filter((s) => s.check.challengeMatches && s.check.signatureValid).length;
   const entryPairs = [
     ["Record", r.id, true], ["Bond", r.bond, true], ["Status", r.status], ["Amount held", usd(r.units)],
@@ -246,21 +253,24 @@ ${ex.signatures.length ? `<table class="list"><thead><tr><th>#</th><th>Signed (d
 ${ex.signatures.map((s, i) => `<tr><td>A${i + 1}</td><td>${esc(utc(s.signedAt))}</td><td>${esc(ACT[s.act] || s.act)}</td><td class="mono">${esc(s.onRecord)}</td><td class="mono">${esc(s.signer)}</td><td class="mono">${esc(s.publicKey?.fingerprint || "—")}</td><td>${s.check.challengeMatches && s.check.signatureValid ? "Valid" : "Not verified"}</td></tr>`).join("")}
 </table>` : ""}
 
-<h2>6. The record on Canton</h2>
-${ex.canton?.error ? `<p>${esc(ex.canton.error)}</p>` : !c ? "<p>This record is not on the Canton ledger.</p>" : !c.onCanton ? "<p>This record is not on the Canton ledger yet.</p>" : `
-<p>The same record, read from the issuer's Canton node when this extract was made. Canton is a separate ledger: each contract is held only by its parties' nodes and each change is a transaction with its own ID.</p>
-${rows([["Contract", c.contract.kind], ["Contract ID", c.contract.id, true], c.contract.since && ["Since", utc(c.contract.since)],
-  ["Issuer", c.contract.issuer], ["Assignor", c.contract.assignor], ["Assignee", c.contract.assignee], ["Amount", usd(c.contract.units)],
-  c.contract.signedBy && ["Signed by", [].concat(c.contract.signedBy).join(", ")], ["Instrument (SHA-256)", c.contract.paper, true],
-  c.contract.ucc3 && ["UCC-3 (SHA-256)", c.contract.ucc3, true], c.contract.locked && ["Locked", c.contract.locked],
-  c.contract.pledgedTo && ["Pledged to", c.contract.pledgedTo]])}
-<table class="list"><thead><tr><th>When</th><th>What</th><th>By</th><th>Transaction</th><th>Offset</th></tr></thead>
-${(c.history || []).map((h) => `<tr><td>${esc(utc(h.at))}</td><td>${esc(h.what)}</td><td>${esc(h.by)}</td><td class="mono">${esc(h.transaction)}</td><td>${esc(h.offset)}</td></tr>`).join("")}
-</table>`}
+<h2>6. The record on the XRP Ledger</h2>
+${!x ? "<p>This register doesn't issue NFTs on the XRP Ledger.</p>" : `
+<p>The register issues an NFT on the ${esc(net)} for each assignment in effect, as public proof of it. The register is the record: each NFT is a snapshot of this record's amount, burned and issued again when the record changes. An NFT carries no names, and holding it gives no rights over the assignment.</p>
+${live ? rows([["NFT", { href: nftLink(live.nftId), text: live.nftId }, true], ["Network", net], ["Minted for", usd(live.units)],
+  ["Minted", utc(live.mintedAt)], live.mintTx && ["Mint transaction", { href: txLink(live.mintTx), text: live.mintTx }, true],
+  ["Held by", holderOf(live), true], ["Transfers", live.transferable ? "Its holder can send it on; the register still decides who holds the assignment" : "Locked to its holder; only the registry moves it"],
+  ["Issued by (minting account)", x.minter, true]])
+  : "<p>This record has no live NFT: " + (["Issued", "AwaitingCredential", "CredentialRequested"].includes(r.status) ? "one is issued once the assignment takes effect." : ["Redeemed", "Superseded", "Cancelled", "Rejected"].includes(r.status) ? "the record is closed." : "it is being issued.") + "</p>"}
+${past.length ? `<p>Earlier NFTs for this record, now burned:</p>
+<table class="list"><thead><tr><th>NFT</th><th>For</th><th>Minted</th><th>Burned</th><th>Why</th></tr></thead>
+${past.map((n) => `<tr><td class="mono"><a href="${esc(nftLink(n.nftId))}">${esc(n.nftId.slice(0, 12) + "…" + n.nftId.slice(-6))}</a></td><td>${esc(usd(n.units))}</td><td>${esc(utc(n.mintedAt))}</td><td>${esc(utc(n.burnedAt))}</td><td>${esc(n.burnReason || "")}</td></tr>`).join("")}
+</table>` : ""}
+${x.bond.length ? rows([["The bond's NFT", { href: nftLink(x.bond[0].nftId), text: x.bond[0].nftId }, true]]) : ""}`}
 
 <h2>7. How to check this extract</h2>
 <p><strong>The extract itself.</strong> ${verifyAt ? `Enter ${esc(ex.id)} on the Verify page at ${esc(verifyAt)}.` : `Enter ${esc(ex.id)} on the register's public Verify page.`}
 The register answers with the record it was made for, when it was made, and its contents SHA-256, which must equal ${esc(ex.digest)}.</p>
+${live ? `<p><strong>The NFT.</strong> Open ${esc(nftLink(live.nftId))}. Its URI points to this record on the register's Verify page with the amount it was minted for, and its issuer is ${esc(x.minter)}.</p>` : ""}
 <p><strong>A document.</strong> Compute the SHA-256 of the file (for example <code>shasum -a 256 file.pdf</code> or <code>certutil -hashfile file.pdf SHA256</code>) and compare it with section 3. The Verify page does the same in the browser without uploading the file.</p>
 <p><strong>A signed act.</strong> Each act's challenge is the SHA-256 of the JSON array
 <code>["BondInterestRegistry/holder/v2", signer, counter, act, [details…]]</code>; the counter only goes up, so a signature can't be replayed.

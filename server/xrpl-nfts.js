@@ -431,3 +431,13 @@ export async function listFor(q, refs, { withErrors = false } = {}) {
     setting: { transferable: x.transferable, wallet: x.wallet }, error: x.last_error, errorAt: x.error_at });
   return [...out.values()];
 }
+
+/** Every NFT ever minted for these refs on this network, live and burned, oldest first: for the certified extract. */
+export async function historyFor(q, refs) {
+  if (!enabled || !refs.length) return [];
+  const { rows } = await q.query(`select ref, kind, nft_id, units, transferable, owner, offer_to, mint_tx, minted_at, burned_at, burn_tx, burn_reason
+    from xrpl_nfts where network = $1 and ref = any($2) and nft_id is not null order by created_at`, [network, refs]);
+  return rows.map((r) => ({ ref: r.ref, kind: r.kind, nftId: r.nft_id, units: Number(r.units), transferable: r.transferable, owner: r.owner,
+    offerTo: r.offer_to, mintTx: r.mint_tx, mintedAt: r.minted_at?.toISOString() || null, burnedAt: r.burned_at?.toISOString() || null,
+    burnTx: r.burn_tx, burnReason: r.burn_reason }));
+}

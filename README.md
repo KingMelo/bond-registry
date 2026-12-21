@@ -50,6 +50,7 @@ Off unless `XRPL_NFTS` is `testnet` or `mainnet` (set on every service; the issu
 - **Locked by default:** only the registry moves it (a new wallet on record burns it and offers a new one). The issuer can tick **Let the holder send it on themselves** per record; that NFT is re-issued as transferable, its holder can send it, and the console and verify page show where it went. The register still decides who holds the assignment.
 - The sync runs after each save and every two minutes (`XRPL_SYNC_MS`), over JSON-RPC (`XRPL_RPC_URL`; XRPL Labs' testnet node, or xrplcluster.com on mainnet). Mints are recorded before they're sent, so a restart never mints twice.
 - **Minting account:** `XRPL_NFT_SEED` on the issuer service. Required on mainnet, and it needs XRP for fees and the owner reserve. On testnet, if it isn't set, one is made, funded from the faucet and kept sealed in the database.
+- **Certified extracts** show the record's live NFT (with links to it and its mint transaction on the ledger's explorer), its earlier burned NFTs with the reason for each, and the bond's NFT.
 - Tested by `e2e/xrpl-nfts-e2e.mjs` against the real XRPL testnet.
 
 ## Running locally

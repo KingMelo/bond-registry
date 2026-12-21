@@ -1117,7 +1117,7 @@ if (APP === "holder") {
     const rec = await subjectOf(pool, session.id, { signing: true });
     if (!rec) throw new Reject(404, "No such record.");
     const madeBy = isLender(session.id) ? rec.party + ", lender on the pledge of " + rec.lenderOf : rec.party + ", assignee of record";
-    const ex = await extract.make(pool, baseOf(rec.id), { madeBy, canton });
+    const ex = await extract.make(pool, baseOf(rec.id), { madeBy, nfts });
     res.type("html").send(extract.render(ex, { verifyAt: PUBLIC_URL + "/assignee#verify" }));
   }));
   // Anyone can confirm an extract number: which record, when, and its contents' SHA-256. Never the contents.
@@ -1716,7 +1716,7 @@ if (APP === "issuer") {
     const m = await recordAccess(req);
     const id = String(req.body?.id || "");
     if (!(await pool.query("select 1 from assignments where id = $1", [id])).rowCount) throw new Reject(404, "No such record.");
-    const ex = await extract.make(pool, id, { madeBy: m.user.name + " for " + m.legal_name + " (issuer)", canton });
+    const ex = await extract.make(pool, id, { madeBy: m.user.name + " for " + m.legal_name + " (issuer)", nfts });
     res.type("html").send(extract.render(ex, { verifyAt: (process.env.ASSIGNEE_URL || process.env.VITE_ASSIGNEE_SITE || "https://registry.omni-stance.com").replace(/\/+$/, "") + "/assignee#verify" }));
   }));
 

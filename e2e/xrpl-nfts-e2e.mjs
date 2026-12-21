@@ -172,6 +172,16 @@ await start("holder", 5015);
 const pub = await (await fetch(H + "/api/state")).json();
 ok(pub.nfts?.length >= 5 && pub.nfts.every((x) => !("setting" in x) && !("error" in x)) && pub.nftLedger?.minter === minter, "the public registry lists the NFTs, without the issuer's settings");
 
+// 9b. The certified extract: the record's NFT with links, its burned NFTs, and nothing about Canton.
+{
+  const r = await fetch(I + "/api/issuer/extract", { method: "POST", headers: { "Content-Type": "application/json", Origin: I, Cookie: [...jar].map(([k, v]) => k + "=" + v).join("; ") },
+    body: JSON.stringify({ issuer: "iss_kpii", id: "KPII-0001-BD-A00001" }) });
+  const html = await r.text(), live = await nftOf("KPII-0001-BD-A00001");
+  ok(r.status === 200 && html.includes("The record on the XRP Ledger") && html.includes(`href="https://testnet.xrpl.org/nft/${live.nftId}"`),
+    "the certified extract links to the record's NFT on the ledger");
+  ok(html.includes("Earlier NFTs for this record") && !/canton/i.test(html), "and lists its burned NFTs, with no Canton section");
+}
+
 // 10. In a browser: the console's NFT panel, and the public verify page.
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
