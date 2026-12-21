@@ -200,6 +200,17 @@ function NftPanel({ issuerId, a, nfts, ledger, flash }) {
           {nft.anchor ? Object.keys(nft.anchor).filter((k) => /instrument|File|master|mailing|receipt/.test(k)).length + " in the mint transaction" + (nft.ledger === "stellar" ? " (its memo is their SHA-256)" : "'s memo") : "In the mint transaction"}</a>],
         nft?.nftId && ["Transfers", nft.transferable ? "The holder can send it on; the register still decides who holds the assignment" : "Locked to its holder; the registry moves it"],
       ]} />
+      {setting?.request && (
+        <div className="mt-3" data-testid="nft-ledger-request">
+          <Note kind="caution">The assignee asks to move this NFT to {netName(ledger, setting.request.ledger)}
+            {setting.request.wallet ? ", to wallet " + shortAddr(setting.request.wallet) : ", held by the registry"}.
+            Approving burns the NFT on {netName(ledger, at)} and mints a new one there.</Note>
+          <div className="mt-2 flex gap-3">
+            <Button disabled={busy} onClick={() => run(() => api.nftLedgerRequest(issuerId, ref, true), "Approved. The NFT moves in a few seconds.")}>Approve the move</Button>
+            <Button variant="quiet" disabled={busy} onClick={() => run(() => api.nftLedgerRequest(issuerId, ref, false), "Declined. The NFT stays where it is.")}>Decline</Button>
+          </div>
+        </div>
+      )}
       {funds?.low && <div className="mt-2"><Note kind="warn">The registry's account on {netName(ledger, at)} has {Number(funds.spare).toFixed(2)} {funds.unit} to spare.
         Add {funds.unit} to {ledger.ledgers[at].account} to keep issuing and moving NFTs.</Note></div>}
       {error && <div className="mt-2"><Note kind="caution">The last attempt on the ledger didn't go through: {error} It's tried again automatically.</Note></div>}
@@ -968,6 +979,11 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                 ...Object.entries(nftLedger?.ledgers || {}).filter(([, i]) => i.funds?.low).map(([l, i]) => [netName(nftLedger, l) + " account",
                   <span data-testid={l === "xrpl" ? "nft-funds-low" : "nft-funds-low-" + l} style={{ color: T.red }}>
                     {Number(i.funds.spare).toFixed(2)} {i.funds.unit} to spare. Add {i.funds.unit} to {i.account} to keep issuing NFTs.</span>]),
+                (() => {
+                  const waiting = new Set(nfts.filter((x) => x.setting?.request && x.ref.startsWith(bond.id + "-")).map((x) => x.ref));
+                  return waiting.size > 0 && ["NFT ledger changes", <span data-testid="nft-requests" style={{ color: T.red }}>
+                    {waiting.size} waiting for your approval: {[...waiting].join(", ")}</span>];
+                })(),
                 ...(nftLedger && bond.review === "approved" ? Object.keys(nftLedger.ledgers || { xrpl: 1 }).map((l) => {
                   const n = nfts.find((x) => x.ref === bond.id && (x.ledger || "xrpl") === l);
                   return [l === "stellar" ? "Stellar token" : "XRPL NFT", n?.nftId

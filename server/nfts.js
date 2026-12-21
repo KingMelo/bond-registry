@@ -35,9 +35,10 @@ export async function listFor(q, refs, { withErrors = false } = {}) {
   if (!enabled || !refs.length) return [];
   const out = (await Promise.all(on().map((m) => m.listFor(q, refs)))).flat();
   if (!withErrors) return out;
-  const prefs = (await q.query("select ref, transferable, wallet, ledger, last_error, error_at from xrpl_nft_refs where ref = any($1)", [refs])).rows;
+  const prefs = (await q.query("select ref, transferable, wallet, ledger, request_ledger, request_wallet, requested_at, last_error, error_at from xrpl_nft_refs where ref = any($1)", [refs])).rows;
   for (const p of prefs) {
-    const setting = { transferable: p.transferable, wallet: p.wallet, ledger: ledgerFor(p.ledger) };
+    const setting = { transferable: p.transferable, wallet: p.wallet, ledger: ledgerFor(p.ledger),
+      request: p.request_ledger ? { ledger: p.request_ledger, wallet: p.request_wallet, at: p.requested_at } : null };
     const mine = out.filter((x) => x.ref === p.ref);
     for (const x of mine) Object.assign(x, { setting, error: p.last_error, errorAt: p.error_at });
     if (!mine.some((x) => x.ledger === setting.ledger)) out.push({ ref: p.ref, ledger: setting.ledger, setting, error: p.last_error, errorAt: p.error_at });

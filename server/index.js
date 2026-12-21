@@ -1178,6 +1178,17 @@ if (APP === "holder") {
     if (!nfts.ledgers.includes(ledger)) throw new Reject(400, "Choose a ledger the registry issues on: " + nfts.ledgers.map((l) => nfts.LEDGER_NAME[l]).join(", ") + ".");
     const bad = await nfts.checkWallet(ledger, w);
     if (bad) throw new Reject(400, bad);
+    // Moving the NFT to another ledger burns it and mints a new one, so the issuer approves it first.
+    if (ledger !== nfts.ledgerFor(cur?.ledger)) {
+      await tx(async (c) => {
+        await c.query(`insert into xrpl_nft_refs (ref, request_ledger, request_wallet, requested_at) values ($1, $2, $3, now())
+          on conflict (ref) do update set request_ledger = excluded.request_ledger, request_wallet = excluded.request_wallet, requested_at = now()`, [rec.data.id, ledger, w]);
+        await c.query("insert into events (eid, bond, assignment, data) values ($1, $2, $3, $4)", [crypto.randomUUID(), rec.bond, rec.data.id,
+          { bond: rec.bond, id: rec.data.id, t: stampNow(), ev: "NFTLedgerChangeRequested", actor: "HOLDER", ref: nfts.LEDGER_NAME[ledger] + " " + (w || "—") }]);
+        await bump(c);
+      });
+      return res.json({ ok: true, pending: { ledger, wallet: w } });
+    }
     await tx(async (c) => {
       await c.query(`insert into xrpl_nft_refs (ref, wallet, ledger, updated_at, updated_by) values ($1, $2, $3, now(), 'assignee')
         on conflict (ref) do update set wallet = excluded.wallet, ledger = excluded.ledger, updated_at = now(), updated_by = 'assignee'`, [rec.data.id, w, ledger]);
@@ -1187,6 +1198,21 @@ if (APP === "holder") {
       await nfts.requestSync(c, rec.bond);
     });
     res.json({ ok: true });
+  }));
+  // The assignee's pending request to move their NFT to another ledger, if any; and withdrawing it.
+  app.post("/api/holder/nft/request", wrap(async (req, res) => {
+    const rec = await holderNft(req);
+    const r = (await pool.query("select request_ledger, request_wallet, requested_at from xrpl_nft_refs where ref = $1", [rec.data.id])).rows[0];
+    if (req.body?.withdraw && r?.request_ledger) {
+      await tx(async (c) => {
+        await c.query("update xrpl_nft_refs set request_ledger = null, request_wallet = null, requested_at = null where ref = $1", [rec.data.id]);
+        await c.query("insert into events (eid, bond, assignment, data) values ($1, $2, $3, $4)", [crypto.randomUUID(), rec.bond, rec.data.id,
+          { bond: rec.bond, id: rec.data.id, t: stampNow(), ev: "NFTLedgerChangeWithdrawn", actor: "HOLDER", ref: nfts.LEDGER_NAME[r.request_ledger] }]);
+        await bump(c);
+      });
+      return res.json({ request: null });
+    }
+    res.json({ request: r?.request_ledger ? { ledger: r.request_ledger, wallet: r.request_wallet, at: r.requested_at } : null });
   }));
   app.post("/api/holder/nft/accept-link", wrap(async (req, res) => {
     const rec = await holderNft(req);
@@ -1857,7 +1883,9 @@ if (APP === "issuer") {
     const bad = await nfts.checkWallet(ledger, w);
     if (bad) throw new Reject(400, bad);
     await pool.query(`insert into xrpl_nft_refs (ref, transferable, wallet, ledger, updated_at, updated_by) values ($1, $2, $3, $4, now(), $5)
-      on conflict (ref) do update set transferable = excluded.transferable, wallet = excluded.wallet, ledger = excluded.ledger, updated_at = now(), updated_by = excluded.updated_by`,
+      on conflict (ref) do update set transferable = excluded.transferable, wallet = excluded.wallet, ledger = excluded.ledger, updated_at = now(), updated_by = excluded.updated_by,
+        request_ledger = case when excluded.ledger is distinct from xrpl_nft_refs.ledger then null else xrpl_nft_refs.request_ledger end,
+        request_wallet = case when excluded.ledger is distinct from xrpl_nft_refs.ledger then null else xrpl_nft_refs.request_wallet end`,
       [rec.data.id, !!transferable, w, ledger, m.user.email]);
     await bump(pool);
     nfts.syncBond(rec.bond).catch((e) => console.error("NFTs: syncing", rec.bond, "-", e.message));
@@ -1865,6 +1893,28 @@ if (APP === "issuer") {
   }));
 
   // Burns the record's NFT and issues a new one, to the wallet on record.
+  // The issuer approves or declines an assignee's request to move their NFT to another ledger.
+  app.post("/api/issuer/nft/ledger-request", wrap(async (req, res) => {
+    const { m, rec } = await nftAccess(req);
+    const approve = req.body?.approve === true;
+    const reason = String(req.body?.reason || "").trim().slice(0, 300);
+    let bondSync = false;
+    await tx(async (c) => {
+      const r = (await c.query("select request_ledger, request_wallet from xrpl_nft_refs where ref = $1 for update", [rec.data.id])).rows[0];
+      if (!r?.request_ledger) throw new Reject(409, "There's no ledger change waiting on this record.");
+      if (approve && !nfts.ledgers.includes(r.request_ledger)) throw new Reject(409, "The registry no longer issues on " + nfts.LEDGER_NAME[r.request_ledger] + ".");
+      await c.query(approve
+        ? "update xrpl_nft_refs set ledger = request_ledger, wallet = request_wallet, request_ledger = null, request_wallet = null, requested_at = null, updated_at = now(), updated_by = $2 where ref = $1"
+        : "update xrpl_nft_refs set request_ledger = null, request_wallet = null, requested_at = null where ref = $1", approve ? [rec.data.id, m.user.email] : [rec.data.id]);
+      await c.query("insert into events (eid, bond, assignment, data) values ($1, $2, $3, $4)", [crypto.randomUUID(), rec.bond, rec.data.id,
+        { bond: rec.bond, id: rec.data.id, t: stampNow(), ev: approve ? "NFTLedgerChangeApproved" : "NFTLedgerChangeDeclined", actor: "ISSUER",
+          ref: nfts.LEDGER_NAME[r.request_ledger] + (reason ? " — " + reason : "") }]);
+      await bump(c);
+      bondSync = approve;
+    });
+    if (bondSync) nfts.syncBond(rec.bond).catch((e) => console.error("NFTs: syncing", rec.bond, "-", e.message));
+    res.json({ ok: true });
+  }));
   app.post("/api/issuer/nft/reissue", wrap(async (req, res) => {
     const { rec } = await nftAccess(req);
     try { await nfts.reissue(rec.data.id); } catch (e) { throw new Reject(502, e.message); }

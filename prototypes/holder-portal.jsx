@@ -408,7 +408,9 @@ const linkStyle = { color: T.ink, textDecoration: "underline", textUnderlineOffs
 const NFT_SAY = { NFTMinted: "NFT minted on ", NFTBurned: "NFT burned on ", NFTOffered: "NFT offered to the assignee's wallet on ",
   NFTAccepted: "NFT accepted into the assignee's wallet on ", NFTTransferred: "NFT sent on by its holder on " };
 // NFT events name their ledger in the reference ("Stellar …"); older ones were all on the XRP Ledger.
-const sayEvent = (ev, ref) => NFT_SAY[ev] ? NFT_SAY[ev] + (/^Stellar /.test(ref || "") ? "Stellar" : "the XRP Ledger") : String(ev || "").replace(/([a-z])([A-Z0-9])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase())
+const NFT_LEDGER_SAY = { NFTLedgerChangeRequested: "Asked to move the NFT to another ledger", NFTLedgerChangeApproved: "The issuer approved moving the NFT",
+  NFTLedgerChangeDeclined: "The issuer declined moving the NFT", NFTLedgerChangeWithdrawn: "Withdrew the request to move the NFT" };
+const sayEvent = (ev, ref) => NFT_LEDGER_SAY[ev] ? NFT_LEDGER_SAY[ev] + (ref && ref !== "—" ? " (" + ref.replace(/ —$/, "") + ")" : "") : NFT_SAY[ev] ? NFT_SAY[ev] + (/^Stellar /.test(ref || "") ? "Stellar" : "the XRP Ledger") : String(ev || "").replace(/([a-z])([A-Z0-9])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase())
   .replace(/ (\w)/g, (m) => m.toLowerCase()).replace(/ ucc/g, " UCC");
 
 // The ledgers' names, as the apps show them.
@@ -441,6 +443,11 @@ function HolderNft({ rec, nfts, ledger, token, flash }) {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [xaman, setXaman] = useState(null);
+  const [request, setRequest] = useState(null);
+  useEffect(() => {
+    if (!ledger) return;
+    api.holderNftRequest(token).then((r) => setRequest(r.request)).catch(() => {});
+  }, [token, rec.id, !!ledger]);
   if (!ledger) return null;
   const on = Object.keys(ledger.ledgers || { xrpl: 1 });
   const at = n?.ledger || ledger.default || "xrpl";
@@ -451,9 +458,10 @@ function HolderNft({ rec, nfts, ledger, token, flash }) {
   const save = async (w, l) => {
     setBusy(true);
     try {
-      await api.holderNftWallet(token, w, l);
+      const r = await api.holderNftWallet(token, w, l);
       setEditing(false); setChoice("");
-      flash(l !== at ? "Saved. Your NFT moves to " + ledgerName(ledger, l) + " within a minute or two."
+      if (r.pending) setRequest(r.pending);
+      flash(r.pending ? "Sent. The issuer approves the move to " + ledgerName(ledger, l) + " before it happens."
         : w ? "Saved. The NFT is offered to that wallet within a minute or two." : "Removed. The registry holds the NFT for you.");
     } catch (e) { flash(e.message); } finally { setBusy(false); }
   };
@@ -495,6 +503,13 @@ function HolderNft({ rec, nfts, ledger, token, flash }) {
           <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 6 }}>Claimable balance <span style={{ color: T.ink }}>{n.offerId}</span></div>
         </div>
       )}
+      {request && (
+        <div className="mt-3" data-testid="holder-nft-request" style={{ fontSize: 13, color: T.ink, lineHeight: 1.6 }}>
+          You asked to move it to {ledgerName(ledger, request.ledger)}{request.wallet ? ", to wallet " + short(request.wallet) : ""}. It moves once the issuer approves.{" "}
+          <button style={{ fontSize: 13, color: T.inkSoft, background: "none", border: "none", textDecoration: "underline", cursor: "pointer", padding: 0 }}
+            onClick={async () => { try { setRequest((await api.holderNftRequest(token, true)).request); flash("Withdrawn."); } catch (e) { flash(e.message); } }}>Withdraw</button>
+        </div>
+      )}
       <div className="mt-3">
         {!editing ? (
           <button style={{ fontSize: 13, color: T.inkSoft, background: "none", border: "none", textDecoration: "underline", textUnderlineOffset: 2, cursor: "pointer", padding: 0 }}
@@ -513,7 +528,7 @@ function HolderNft({ rec, nfts, ledger, token, flash }) {
                     </label>
                   ))}
                 </div>
-                {pick !== at && <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 4 }}>Your NFT on {ledgerName(ledger, at)} is burned and a new one is issued on {ledgerName(ledger, pick)}.</div>}
+                {pick !== at && <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 4 }}>The issuer approves a move first. Then your NFT on {ledgerName(ledger, at)} is burned and a new one is issued on {ledgerName(ledger, pick)}.</div>}
               </div>
             )}
             <Field label={"Your " + (WALLET_SAY[pick] || WALLET_SAY.xrpl).label + " address" + (pick !== at ? " (optional)" : "")} value={wallet} onChange={setWallet}

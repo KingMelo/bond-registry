@@ -81,6 +81,8 @@ export const api = {
   removeWallet: (id) => call("POST", "/api/auth/wallets/remove", { id }),
   // XRPL NFTs (issuer console)
   nftSettings: (issuer, ref, settings) => call("POST", "/api/issuer/nft/settings", { issuer, ref, ...settings }),
+  nftLedgerRequest: (issuer, ref, approve, reason) => call("POST", "/api/issuer/nft/ledger-request", { issuer, ref, approve, reason }),
+  holderNftRequest: (token, withdraw) => call("POST", "/api/holder/nft/request", { token, ...(withdraw ? { withdraw: true } : {}) }),
   nftReissue: (issuer, ref) => call("POST", "/api/issuer/nft/reissue", { issuer, ref }),
   nftAcceptLink: (issuer, ref) => call("POST", "/api/issuer/nft/accept-link", { issuer, ref }),
   holderNftWallet: (token, wallet, ledger) => call("POST", "/api/holder/nft/wallet", { token, wallet, ...(ledger ? { ledger } : {}) }),

@@ -52,6 +52,10 @@ export const SCHEMA = `
   alter table xrpl_nfts add column if not exists anchor text;
   -- Which ledger the record's NFT lives on (xrpl, stellar or hedera; null: the default one).
   alter table xrpl_nft_refs add column if not exists ledger text;
+  -- An assignee's request to move their NFT to another ledger, waiting for the issuer to approve it.
+  alter table xrpl_nft_refs add column if not exists request_ledger text;
+  alter table xrpl_nft_refs add column if not exists request_wallet text;
+  alter table xrpl_nft_refs add column if not exists requested_at timestamptz;
 `;
 
 export class NftError extends Error { constructor(m, status = 502) { super(m); this.status = status; } }

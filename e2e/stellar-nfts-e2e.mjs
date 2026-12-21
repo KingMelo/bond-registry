@@ -10,6 +10,7 @@
 import crypto from "node:crypto";
 import { spawn, execSync } from "node:child_process";
 import { createRequire } from "node:module";
+import { newDevice, signs, created } from "./fake-device.mjs";
 const require = createRequire(new URL("../package.json", import.meta.url));
 const S = require("@stellar/stellar-sdk");
 const { Keypair, Horizon, TransactionBuilder, Operation, Asset, Networks } = S;
@@ -42,7 +43,7 @@ execSync(`psql -h 127.0.0.1 -p 54329 -U postgres -q -c "drop database if exists 
 const procs = [];
 process.on("exit", () => procs.forEach((c) => c.kill()));
 const env = { ...process.env, DATABASE_URL: DB, PASSKEY_PEPPER: "x", XRPL_NFTS: "testnet", STELLAR_NFTS: "testnet", XRPL_SYNC_MS: "10000", STELLAR_SYNC_MS: "10000",
-  STELLAR_LOW_XLM: "1000000", ASSIGNEE_URL: "https://registry.example",
+  STELLAR_LOW_XLM: "1000000", HOLDER_RP_ID: "holder.test", HOLDER_ORIGIN: "https://holder.test", ASSIGNEE_URL: "https://registry.example",
   NODE_USE_ENV_PROXY: "1", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost", NODE_NO_WARNINGS: "1" };
 const start = (app, port) => new Promise((res, rej) => {
   const c = spawn("node", ["server/index.js"], { cwd: ROOT, env: { ...env, APP: app, PORT: String(port) } });
@@ -156,10 +157,36 @@ ok(meta.name?.startsWith("Assignment " + R), "the token's metadata is served for
     "the certified extract shows the Stellar token, its memo's hash, and the burned XRP Ledger NFT with why");
 }
 
-// 7. Back to the XRP Ledger: the Stellar token is clawed back, a new XRPL NFT issued.
-await settings(R, { ledger: "xrpl" });
+// 7. The assignee asks to move it back to the XRP Ledger: nothing moves until the issuer approves.
+const hcall = async (path, body) => { const r = await fetch(H + path, { method: "POST", headers: { "Content-Type": "application/json", Origin: H }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(path + " " + r.status + " " + (j.error || "")), { status: r.status }); return j; };
+const phone = newDevice();
+const si = await hcall("/api/holder/signin", { id: R, passkey: "7KQM-R4XW-9TPH-C2NV" });
+const cr = created(phone, si.enroll);
+const kp = await hcall("/api/holder/key/prepare", { token: si.token, ...cr });
+await hcall("/api/holder/key", { token: si.token, ...cr, assertion: signs(phone, kp.challenge) });
+const tok = si.token;
+const stellarCode = n.code;
+let rq = await hcall("/api/holder/nft/wallet", { token: tok, ledger: "xrpl" });
+ok(rq.pending?.ledger === "xrpl", "the assignee's move to another ledger is a request");
+ok((await hcall("/api/holder/nft/request", { token: tok })).request?.ledger === "xrpl", "the portal shows it waiting");
+s = await state();
+ok(s.nfts.find((x) => x.ref === R && x.setting)?.setting.request?.ledger === "xrpl", "the console sees the request");
+await sleep(15000);
+ok((await on(R, "stellar"))?.code === stellarCode && !(await on(R, "xrpl")), "nothing moves while it waits");
+ok((await api("POST", "/api/issuer/nft/ledger-request", { issuer: "iss_other", ref: R, approve: true })).status === 403, "another issuer's caller can't approve it");
+ok((await api("POST", "/api/issuer/nft/ledger-request", { issuer: "iss_kpii", ref: R, approve: false, reason: "not now" })).status === 200, "the issuer declines it");
+ok(!(await hcall("/api/holder/nft/request", { token: tok })).request && (await on(R, "stellar"))?.code === stellarCode, "declined: cleared, and the token stays on Stellar");
+ok((await api("POST", "/api/issuer/nft/ledger-request", { issuer: "iss_kpii", ref: R, approve: true })).status === 409, "nothing left to approve");
+await hcall("/api/holder/nft/wallet", { token: tok, ledger: "xrpl" });
+ok(!(await hcall("/api/holder/nft/request", { token: tok, withdraw: true })).request, "the assignee can withdraw a request");
+await hcall("/api/holder/nft/wallet", { token: tok, ledger: "xrpl" });
+ok((await api("POST", "/api/issuer/nft/ledger-request", { issuer: "iss_kpii", ref: R, approve: true })).status === 200, "the issuer approves the next one");
 await until("back on the XRP Ledger", async () => (await on(R, "xrpl")) && !(await on(R, "stellar")));
-ok(psql(`select burn_reason from stellar_tokens where code = '${n.code}'`) === "the record's NFT moved to XRP Ledger", "the Stellar token is burned: it moved to the XRP Ledger");
+ok(psql(`select burn_reason from stellar_tokens where code = '${stellarCode}'`) === "the record's NFT moved to XRP Ledger", "approved: the Stellar token is burned, and an XRP Ledger NFT issued");
+ok(psql(`select string_agg(data->>'ev', ',' order by seq) from events where assignment = '${R}' and data->>'ev' like 'NFTLedgerChange%'`)
+  === "NFTLedgerChangeRequested,NFTLedgerChangeDeclined,NFTLedgerChangeRequested,NFTLedgerChangeWithdrawn,NFTLedgerChangeRequested,NFTLedgerChangeApproved",
+  "every request, decline, withdrawal and approval is in the event log");
 
 console.log(fails ? fails + " FAILED" : "ALL PASSED");
 process.exit(fails ? 1 : 0);
