@@ -212,7 +212,7 @@ const compact = (o) => JSON.stringify(Object.fromEntries(Object.entries(o).filte
 const bondAnchor = (d) => compact({ bond: d.id, total: usd(d.total), instrument: d.instrumentHash || null,
   ucc1: d.ucc1?.number || null, ucc1File: d.ucc1?.hash || null, master: d.masterHash || null });
 const recordAnchor = (a) => compact({ record: a.id, bond: a.bond, amount: usd(a.units), instrument: a.docHash || null,
-  ucc3: a.filingNumber || null, ucc3File: a.filingDoc || null });
+  ucc3: a.filingNumber || null, ucc3File: a.filingDoc || null, mailing: a.mailingDoc || null, receipt: a.receiptDoc || null });
 
 /** The NFTs one bond should have now: { ref: { kind, units, transferable, wallet, anchor } }. */
 async function wanted(c, bondId) {

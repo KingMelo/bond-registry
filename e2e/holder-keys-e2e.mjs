@@ -103,7 +103,7 @@ async function issue(id, units, code) {
   if (id.endsWith("A00001")) {
     const bad = await tryCall(I, "POST", "/api/commit", { issuer: issuerId, base: (await st()).version, bonds: [], events: [],
       reg: [{ ...r, instrumentMail: "9407 " + id.slice(-5), passkeyMail: "9407 " + id.slice(-5) }] });
-    ok(bad?.status === 400, "the issuer's mailing needs the date sent and the certified mail receipt (" + bad?.status + ")");
+    ok(bad?.status === 400, "the issuer's mailing needs the date sent (" + bad?.status + ")");
   }
   await icommit({ reg: [{ ...r, instrumentMail: "9407 " + id.slice(-5), passkeyMail: "9407 " + id.slice(-5), mailedOn: new Date().toISOString().slice(0, 10), mailingDoc: H32() }] });
 }
@@ -373,15 +373,24 @@ ok((await st()).events.filter((e) => e.id === "PENS-0001-BD-A00004" && e.ev === 
   ok(e?.status === 403, "only its assignor records the mailing (" + e?.status + ")");
   e = await hsave(s3b.token, fresh, { reg: [{ ...gr, instrumentMail: "9407 1111", mailedOn: "2999-01-01", mailingDoc: H32() }] }).then(() => null, (x) => x);
   ok(e?.status === 400, "not with a future date (" + e?.status + ")");
-  e = await hsave(s3b.token, fresh, { reg: [{ ...gr, instrumentMail: "9407 1111", mailedOn: "2026-11-09" }] }).then(() => null, (x) => x);
-  ok(e?.status === 400, "and not without the certified mail receipt (" + e?.status + ")");
-  const mdoc = H32();
-  await hsave(s3b.token, fresh, { reg: [{ ...gr, instrumentMail: "9407 2222 3333", mailedOn: "2026-11-09", mailingDoc: mdoc, mailingFile: "ps3800.pdf" }],
+  // The certified mail receipt is optional when the mailing is recorded.
+  await hsave(s3b.token, fresh, { reg: [{ ...gr, instrumentMail: "9407 2222 3333", mailedOn: "2026-11-09" }],
     events: [ev(g.bond, g.id, "DeliveryRecorded", "mailed 2026-11-09")] });
-    const onc = await rec(g.id);
-  ok(onc.deliveryRef === records.deliveryRef(g.id, "9407 2222 3333", undefined, mdoc) && onc.mailedOn === "2026-11-09" && Date.parse(onc.deliveredAt) === Date.parse("2026-11-09"),
-    "the assignor's mailing is recorded, and its date starts the assignee's 30 days");
+  let onc = await rec(g.id);
+  ok(onc.deliveryRef === records.deliveryRef(g.id, "9407 2222 3333", undefined, null) && !onc.mailingDoc && onc.mailedOn === "2026-11-09" && Date.parse(onc.deliveredAt) === Date.parse("2026-11-09"),
+    "the assignor's mailing is recorded without the receipt, and its date starts the assignee's 30 days");
   ok((await sigs("assignment", g.id)).some((r) => r.fn === "recordMailing" && r.signer === a3.id), "signed with the assignor's own passkey");
+  // ... and attached later, by the assignor, signed: the record's fingerprint takes it in.
+  const mdoc = H32();
+  gr = await hrec(g.id);
+  await hsave(s3b.token, fresh, { reg: [{ ...gr, mailingDoc: mdoc, mailingFile: "ps3800.pdf" }], events: [ev(g.bond, g.id, "MailReceiptAttached", mdoc)] });
+  onc = await rec(g.id);
+  ok(onc.mailingDoc === mdoc && onc.deliveryRef === records.deliveryRef(g.id, "9407 2222 3333", undefined, mdoc) && onc.mailedOn === "2026-11-09"
+    && Date.parse(onc.deliveredAt) === Date.parse("2026-11-09"), "the receipt can be attached later; the mailing's date and the 30 days don't move");
+  ok((await sigs("assignment", g.id)).filter((r) => r.fn === "recordMailing" && r.signer === a3.id).length === 2, "attaching it is signed with the assignor's passkey too");
+  gr = await hrec(g.id);
+  await hsave(s3b.token, fresh, { reg: [{ ...gr, mailingDoc: H32() }] }).catch(() => {});
+  ok((await rec(g.id)).mailingDoc === mdoc, "once attached, the receipt stays as it is");
   gr = await hrec(g.id);
   e = await hsave(s3b.token, fresh, { reg: [{ ...gr, instrumentMail: "9407 9999", mailedOn: "2026-11-09", mailingDoc: H32() }] }).then(() => null, (x) => x);
   ok(e?.status === 409, "it's recorded once (" + e?.status + ")");

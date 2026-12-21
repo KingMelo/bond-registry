@@ -154,7 +154,8 @@ export function render(ex, { verifyAt } = {}) {
   const live = x?.record.find((n) => !n.burnedAt), past = (x?.record || []).filter((n) => n.burnedAt);
   // The fingerprints a mint anchored in its transaction's memo.
   const ANCHOR = { instrument: "Signed instrument (SHA-256)", ucc1: "UCC-1 filing number", ucc1File: "UCC-1 filed copy (SHA-256)",
-    master: "Master agreement (SHA-256)", ucc3: "UCC-3 filing number", ucc3File: "UCC-3 filed copy (SHA-256)" };
+    master: "Master agreement (SHA-256)", ucc3: "UCC-3 filing number", ucc3File: "UCC-3 filed copy (SHA-256)",
+    mailing: "Certified mail receipt (SHA-256)", receipt: "Delivery receipt copy (SHA-256)" };
   const anchored = (n) => (n?.anchor ? Object.entries(ANCHOR).filter(([k]) => n.anchor[k]).map(([k, label]) => ["On the ledger: " + label, n.anchor[k], true]) : []);
   const sigOk = ex.signatures.filter((s) => s.check.challengeMatches && s.check.signatureValid).length;
   const entryPairs = [
@@ -181,7 +182,7 @@ export function render(ex, { verifyAt } = {}) {
     r.filingDoc && ["UCC-3 filed copy (SHA-256)", r.filingDoc, true],
     ["Certified mailing", r.instrumentMail ? "Tracking " + r.instrumentMail + (r.mailedOn ? ", sent " + r.mailedOn : "") : r.deliveryRef ? "Recorded" : "Not recorded"],
     r.passkeyMail && r.passkeyMail !== r.instrumentMail && ["Access code mailing", "Tracking " + r.passkeyMail],
-    r.mailingDoc && ["Mailing receipt (SHA-256)", r.mailingDoc, true],
+    r.mailingDoc ? ["Certified mail receipt (SHA-256)", r.mailingDoc, true] : r.deliveryRef && ["Certified mail receipt", "Not attached yet"],
     ["Delivery receipt", r.receiptMail ? "Tracking " + r.receiptMail + (r.receivedOn ? ", received " + r.receivedOn : "") + (r.receiptMatches === true ? " — matches the recorded mailing" : r.receiptMatches === false ? " — differs from the recorded mailing" : "") : "Not recorded"],
     r.receiptDoc && ["Delivery receipt copy (SHA-256)", r.receiptDoc, true],
   ];

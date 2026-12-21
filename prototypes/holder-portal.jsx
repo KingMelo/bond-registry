@@ -212,29 +212,40 @@ function EditRow({ label, value, canEdit, children, onConfirm, onCancel, editing
   );
 }
 
-/** The sender's delivery receipt for an assign-out, recorded by its assignor: mail number, date sent and the receipt. */
-function MailingRow({ rec, onSave }) {
+/** The certified mailing of an assign-out, recorded by its assignor: mail number and date sent, with the
+ *  certified mail receipt now or later. A receipt attached later is added to the record's fingerprints. */
+function MailingRow({ rec, onSave, onAttach }) {
   const [editing, setEditing] = useState(false);
   const [num, setNum] = useState("");
   const [on, setOn] = useState(isoToday());
   const [doc, setDoc] = useState(null);
   const [err, setErr] = useState("");
-  const value = rec.deliveryRef ? "Sent " + (rec.mailedOn || "") + " · recorded" : "Not recorded";
+  const attach = !!rec.deliveryRef && !rec.mailingDoc;
+  const value = !rec.deliveryRef ? "Not recorded"
+    : "Sent " + (rec.mailedOn || "") + (rec.mailingDoc ? " · receipt attached" : " · receipt not attached yet");
   return (
-    <EditRow label="Delivery receipt" value={value} canEdit={!rec.deliveryRef && rec.status === "Issued"}
+    <EditRow label="Certified mailing" value={value} canEdit={attach || (!rec.deliveryRef && rec.status === "Issued")}
       editing={editing} setEditing={(v) => { setEditing(v); setErr(""); }} err={err}
       onConfirm={() => {
+        if (attach) {
+          if (!doc) return setErr("Attach the certified mail receipt.");
+          onAttach({ mailingDoc: doc.hash, mailingFile: doc.name }); setEditing(false); return;
+        }
         if (!num.trim()) return setErr("Enter the certified mail number.");
         if (!on || on > isoToday()) return setErr("Enter the date it was sent (not a future date).");
-        if (!doc) return setErr("Attach the certified mail receipt.");
-        onSave({ instrumentMail: num.trim(), mailedOn: on, mailingDoc: doc.hash, mailingFile: doc.name }); setEditing(false);
+        onSave({ instrumentMail: num.trim(), mailedOn: on, mailingDoc: doc?.hash || null, mailingFile: doc?.name || null }); setEditing(false);
       }}>
-      <Field label="Certified mail number" value={num} onChange={(v) => { setNum(v); setErr(""); }} placeholder="9407 1000 0000 0000 0000 00" mono
-        hint="The one mailing with the signed instrument and the sealed transfer code." />
-      <Field label="Date sent" type="date" value={on} onChange={(v) => { setOn(v); setErr(""); }}
-        hint={rec.party + " has 30 days from this date to accept or reject. If no authenticated response comes, the register records only that."} />
-      <DocDrop label="Certified mail receipt" value={doc} onChange={(v) => { setDoc(v); setErr(""); }}
-        hint="Hashed on this device; only the hash is kept, with the number and date." />
+      {!attach && (
+        <>
+          <Field label="Certified mail number" value={num} onChange={(v) => { setNum(v); setErr(""); }} placeholder="9407 1000 0000 0000 0000 00" mono
+            hint="The one mailing with the signed instrument and the sealed transfer code." />
+          <Field label="Date sent" type="date" value={on} onChange={(v) => { setOn(v); setErr(""); }}
+            hint={rec.party + " has 30 days from this date to accept or reject. If no authenticated response comes, the register records only that."} />
+        </>
+      )}
+      <DocDrop label={attach ? "Certified mail receipt" : "Certified mail receipt (optional)"} value={doc} onChange={(v) => { setDoc(v); setErr(""); }}
+        hint={attach ? "Hashed on this device; only the hash is kept. It's added to the record's fingerprints."
+          : "Hashed on this device; only the hash is kept. You can attach it later instead."} />
     </EditRow>
   );
 }
@@ -1015,7 +1026,15 @@ export default function HolderPortal() {
   function recordMailingOf(child, f) {
     setReg((r) => r.map((a) => (a.id === child.id ? { ...a, ...f } : a)));
     emit(child.bond, child.id, "DeliveryRecorded", "HOLDER", "sent " + f.mailedOn);
-    flash("Delivery receipt recorded: sent " + f.mailedOn + ". Confirm with your passkey; only hashes of the number and receipt are kept, with the date.");
+    flash("Mailing recorded: sent " + f.mailedOn + ". Confirm with your passkey." + (f.mailingDoc ? "" : " Attach the certified mail receipt whenever you have it."));
+    if (canton?.enabled && canton.party) runCanton({ wait: true });
+  }
+
+  // The certified mail receipt for a mailing already recorded: added to the record's fingerprints.
+  function attachReceiptOf(child, f) {
+    setReg((r) => r.map((a) => (a.id === child.id ? { ...a, ...f } : a)));
+    emit(child.bond, child.id, "MailReceiptAttached", "HOLDER", f.mailingDoc);
+    flash("Certified mail receipt attached. Confirm with your passkey; only its hash is kept.");
     if (canton?.enabled && canton.party) runCanton({ wait: true });
   }
 
@@ -1528,7 +1547,7 @@ export default function HolderPortal() {
                     )}
                   </div>
                 )}
-                {(c.status === "Issued" || c.deliveryRef) && <MailingRow rec={c} onSave={(f) => recordMailingOf(c, f)} />}
+                {(c.status === "Issued" || c.deliveryRef) && <MailingRow rec={c} onSave={(f) => recordMailingOf(c, f)} onAttach={(f) => attachReceiptOf(c, f)} />}
                 {c.receiptRef && (
                   <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 8 }}>{c.party} recorded receipt{c.receivedOn ? " " + c.receivedOn : ""}{c.receiptMatches === false ? " · tracking number differs from your mailing" : c.receiptMatches ? " · tracking number matches ✓" : ""}</div>
                 )}

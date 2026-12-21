@@ -7,6 +7,7 @@
 // Needs Postgres on 127.0.0.1:54329, the apps built (npm run build) and the XRPL testnet (JSON-RPC
 // at testnet.xrpl-labs.com, and the faucet). Takes a few minutes. Run from the repo root:
 //   NODE_USE_ENV_PROXY=1 node e2e/xrpl-nfts-e2e.mjs [screenshot-dir]
+import crypto from "node:crypto";
 import { spawn, execSync } from "node:child_process";
 import http from "node:http";
 import { createRequire } from "node:module";
@@ -194,6 +195,25 @@ ok((await nftOf("KPII-0001-BD-A00001"))?.setting?.wallet === walletB.classicAddr
 n = await until("re-issued to the current holder", async () => { const x = await nftOf("KPII-0001-BD-A00001"); return x?.nftId && x.owner === minter && x.offerTo === walletB.classicAddress && x; });
 ok(!!n, "a re-issue is offered to the current holder (B), not the original wallet (A)");
 ok(n && (await nftOf("KPII-0003-BD")).nftId === beforeBond, "other NFTs are left alone");
+
+// 8b. A certified mail receipt attached after the mailing: the record's NFT is re-issued to carry its fingerprint.
+{
+  const ref = "KPII-0002-BD-A00001", st0 = await state();
+  const r0 = st0.reg.find((a) => a.id === ref), was = (await nftOf(ref)).nftId;
+  ok(r0.deliveryRef && !r0.mailingDoc && !(await nftOf(ref)).anchor?.mailing, "a mailing on record without its receipt, and no receipt in the NFT's fingerprints");
+  const receipt = "0x" + crypto.randomBytes(32).toString("hex");
+  const c = await api("POST", "/api/commit", { issuer: "iss_kpii", base: st0.version, bonds: [],
+    reg: [{ ...r0, mailingDoc: receipt, mailingFile: "ps3800.pdf", deliveryRef: "pending" }],
+    events: [{ eid: "e-receipt-" + Date.now(), bond: r0.bond, id: ref, t: "now", ev: "MailReceiptAttached", actor: "ISSUER", ref: receipt }] });
+  ok(c.status === 200, "the issuer attaches the receipt later (" + c.status + " " + (c.body.error || "") + ")");
+  const n2 = await until("re-issued with the receipt", async () => { const x = await nftOf(ref); return x?.nftId && x.nftId !== was && x.anchor?.mailing === receipt && x; });
+  ok(n2 && psql("select burn_reason from xrpl_nfts where nft_id = '" + was + "'") === "the documents on record changed", "the old NFT is burned because the documents changed");
+  const m = n2 && await memoOf(n2.mintTx);
+  ok(m?.data.mailing === receipt, "the new mint's memo anchors the certified mail receipt");
+  const c2 = await api("POST", "/api/commit", { issuer: "iss_kpii", base: (await state()).version, bonds: [], events: [],
+    reg: [{ ...(await state()).reg.find((a) => a.id === ref), mailingDoc: "0x" + crypto.randomBytes(32).toString("hex") }] });
+  ok(c2.status === 409, "once attached, it isn't replaced (" + c2.status + ")");
+}
 
 // 9. The public registry: the same NFTs, without the issuer's settings or errors.
 await start("holder", 5015);

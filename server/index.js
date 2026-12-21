@@ -747,8 +747,12 @@ if (APP === "holder") {
       if (before?.filingNumber && (a.filingNumber == null || a.filingNumber === before.filingNumber))
         for (const k of FILING_FIELDS) { if (before[k] === undefined) delete a[k]; else a[k] = before[k]; }
       // Likewise a recorded mailing or receipt: a page that hasn't caught up isn't asking to change it.
+      // A certified mail receipt can come later: attaching one to a recorded mailing that has none is its own change.
+      const lateReceipt = !!(before?.deliveryRef && !before.mailingDoc && a.mailingDoc && a.mailingDoc !== before.mailingDoc);
       if (before?.deliveryRef && !("instrumentMail" in raw) && (a.mailedOn == null || a.mailedOn === before.mailedOn))
-        for (const k of ["deliveryRef", "mailedOn", "mailingDoc", "mailingFile"]) { if (before[k] === undefined) delete a[k]; else a[k] = before[k]; }
+        for (const k of ["deliveryRef", "mailedOn", ...(lateReceipt ? [] : ["mailingDoc", "mailingFile"])]) { if (before[k] === undefined) delete a[k]; else a[k] = before[k]; }
+      // Once attached, the receipt stays as it is.
+      if (before?.mailingDoc) { a.mailingDoc = before.mailingDoc; a.mailingFile = before.mailingFile; }
       if (before?.receiptRef && (a.receivedOn == null || a.receivedOn === before.receivedOn))
         for (const k of RECEIPT_FIELDS) { if (before[k] === undefined) delete a[k]; else a[k] = before[k]; }
       // The record of no authenticated response, and of who cancelled, are the server's alone.
@@ -776,10 +780,20 @@ if (APP === "holder") {
           if (!String(a.instrumentMail || "").trim()) throw new Reject(400, "Enter the certified mail number.");
           const t = Date.parse(a.mailedOn || "");
           if (!t || t > Date.now()) throw new Reject(400, "Enter the date it was sent (not a future date).");
-          if (!records.isHash(a.mailingDoc)) throw new Reject(400, "Attach the certified mail receipt. Only its SHA-256 is kept.");
+          // The certified mail receipt is optional here; it can be attached later.
+          if (a.mailingDoc != null && !records.isHash(a.mailingDoc)) throw new Reject(400, "The certified mail receipt didn't read as a file. Attach it again.");
+          if (a.mailingDoc == null) { a.mailingDoc = null; a.mailingFile = null; }
           a.instrumentMail = String(a.instrumentMail).trim();
           if (before.receiptMail) a.receiptMatches = mailMatches({ instrumentMail: a.instrumentMail }, before.receiptMail);
           a.deliveredAt = new Date(t).toISOString(); // the response period runs from here
+          changed.push("deliveryRef");
+        }
+        // The certified mail receipt, attached after the mailing was recorded: by whoever sent it, once.
+        if (lateReceipt && !mailing) {
+          if (role !== "assignor") throw new Reject(403, "The certified mail receipt for " + a.id + " is added by whoever sent it.");
+          if (!records.isHash(a.mailingDoc)) throw new Reject(400, "The certified mail receipt didn't read as a file. Attach it again.");
+          // The mailing's fingerprint, now with the receipt (its mail numbers aren't sent by the page).
+          a.deliveryRef = records.deliveryRef(a.id, before.instrumentMail, before.passkeyMail, a.mailingDoc);
           changed.push("deliveryRef");
         }
         // The assignee's delivery receipt: once, with the receipt attached (only its hash is kept).
@@ -1722,8 +1736,12 @@ if (APP === "issuer") {
         if (firstMailing) {
           const t = Date.parse(a.mailedOn || "");
           if (!t || t > Date.now()) throw new Reject(400, "Enter the date " + a.id + " was sent (not a future date).");
-          if (!records.isHash(a.mailingDoc)) throw new Reject(400, "Attach the certified mail receipt for " + a.id + ". Only its SHA-256 is kept.");
+          // The certified mail receipt is optional; it can be attached later.
+          if (a.mailingDoc != null && !records.isHash(a.mailingDoc)) throw new Reject(400, "The certified mail receipt for " + a.id + " didn't read as a file. Attach it again.");
         }
+        // Attached later, once: a receipt already on record stays as it is.
+        if (before?.data?.mailingDoc && a.mailingDoc !== before.data.mailingDoc)
+          throw new Reject(409, "A certified mail receipt is already attached to " + a.id + ".");
         const n = records.normalizeRecord(a);
         // The response period runs from the date sent.
         n.deliveredAt = before?.data?.deliveredAt

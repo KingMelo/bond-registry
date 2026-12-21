@@ -434,17 +434,28 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
     const needInstrument = a.origin !== "AssignOut" && !a.instrumentMail;
     const needPasskey = !a.passkeyMail;
     const mail = iMail.trim();
-    if (!mail || !iMailDoc || !iMailOn || (!needInstrument && !needPasskey)) return;
+    if (!mail || !iMailOn || (!needInstrument && !needPasskey)) return;
     const deliveryRef = "pending"; // the server sets the real hash from the number and the receipt
     patch(a.id, {
       instrumentMail: needInstrument ? mail : a.instrumentMail,
       passkeyMail: needPasskey ? mail : a.passkeyMail,
-      mailedOn: iMailOn, mailingDoc: iMailDoc.hash, mailingFile: iMailDoc.name,
+      mailedOn: iMailOn, mailingDoc: iMailDoc?.hash || null, mailingFile: iMailDoc?.name || null,
       deliveryRef,
     });
     emit(a.bond, a.id, "DeliveryRecorded", "ISSUER", "sent " + iMailOn);
     setIMail(""); setIMailDoc(null);
-    done("Delivery receipt recorded: sent " + iMailOn + ". Only hashes are kept; the 30 days run from the date sent.");
+    done("Mailing recorded: sent " + iMailOn + ". The 30 days run from the date sent."
+      + (iMailDoc ? "" : " Attach the certified mail receipt whenever you have it."));
+  }
+
+  // The certified mail receipt, attached after the mailing was recorded. Its fingerprint joins the
+  // record's, so the record's NFT is re-issued to carry it.
+  function attachMailReceipt(a) {
+    if (!iMailDoc || a.mailingDoc) return;
+    patch(a.id, { mailingDoc: iMailDoc.hash, mailingFile: iMailDoc.name, deliveryRef: "pending" });
+    emit(a.bond, a.id, "MailReceiptAttached", "ISSUER", iMailDoc.hash);
+    setIMailDoc(null);
+    done("Certified mail receipt attached to " + a.id + "." + (nftLedger?.network ? " Its NFT is re-issued with the receipt's fingerprint." : ""));
   }
 
   async function replaceAssignment(a) {
@@ -1266,11 +1277,26 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                   hint="One mailing: the signed instrument and the sealed transfer code." />
                 <Field label="Date sent" type="date" value={iMailOn} onChange={setIMailOn}
                   hint={a.party + " has 30 days from this date to accept or reject. If no authenticated response comes, the register records only that."} />
-                <FileHash label="Certified mail receipt" value={iMailDoc} onChange={setIMailDoc}
-                  hint="Hashed in this browser; only its SHA-256 is kept, with the number." />
-                <Button variant="quiet" disabled={!iMail.trim() || !iMailOn || !iMailDoc} onClick={() => recordMailing(a)}>
-                  Record delivery receipt
+                <FileHash label="Certified mail receipt (optional)" value={iMailDoc} onChange={setIMailDoc}
+                  hint="Hashed in this browser; only its SHA-256 is kept. You can attach it later instead." />
+                <Button variant="quiet" disabled={!iMail.trim() || !iMailOn} onClick={() => recordMailing(a)}>
+                  Record mailing
                 </Button>
+              </div>
+            )}
+
+            {!isChild && a.deliveryRef && !a.mailingDoc && !mailingMissing(a) && (
+              <div className="mt-5" data-testid="attach-mail-receipt">
+                <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 8 }}>Certified mail receipt</div>
+                <Note>
+                  Mailed {a.mailedOn || ""}{a.instrumentMail ? " · tracking " + a.instrumentMail : ""}. The receipt isn't attached yet.
+                  When you attach it, its fingerprint is added to the record{nftLedger?.network ? " and the record's NFT is re-issued to carry it" : ""}.
+                </Note>
+                <div className="mt-3">
+                  <FileHash label="Certified mail receipt" value={iMailDoc} onChange={setIMailDoc}
+                    hint="Hashed in this browser; only its SHA-256 is kept." />
+                  <Button variant="quiet" disabled={!iMailDoc} onClick={() => attachMailReceipt(a)}>Attach receipt</Button>
+                </div>
               </div>
             )}
 
