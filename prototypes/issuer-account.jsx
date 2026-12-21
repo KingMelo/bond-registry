@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import IssuerConsole, { T, serif, sans, Label, Chip, Button, Field, Note } from "./issuer-console.jsx";
 import { api, Loading } from "../src/registry.jsx";
+import { hedera, stellar, walletErrorText } from "../src/wallet-connectors.js";
 
 /* ================================================================
    Issuer accounts around the console: sign in, create an issuer,
@@ -101,14 +102,97 @@ function XamanRequest({ purpose, label, onDone }) {
   );
 }
 
-/** The Xaman tab: the user's connected Xaman accounts, and connecting another. */
-function XamanPanel({ me }) {
+// Long addresses shortened in the middle ("GC3D…6FADH"); the full one is in the title.
+const shortAddress = (a) => (a.length > 20 ? a.slice(0, 8) + "…" + a.slice(-6) : a);
+
+const NETWORK = {
+  xrpl: { label: "XRP", wallet: "Xaman", icon: "/xaman.png" },
+  stellar: { label: "XLM", wallet: "Stellar", icon: "/stellar.svg" },
+  hedera: { label: "HBAR", wallet: "Hedera", icon: "/hedera.svg" },
+};
+
+/**
+ * A Stellar or Hedera wallet proves itself: the wallet gives its address, the server writes a
+ * challenge for it, the wallet signs, and the server checks the signature. A Hedera wallet is a
+ * browser extension if one is installed, or a phone wallet by QR code.
+ */
+function WalletProof({ network, purpose, opts, label, onDone }) {
+  const [step, setStep] = useState("");
+  const [err, setErr] = useState("");
+  const [choices, setChoices] = useState(null);
+
+  async function prove(extensionId) {
+    setErr(""); setChoices(null);
+    try {
+      setStep("Waiting for your wallet…");
+      const address = network === "stellar" ? await stellar.connect(opts) : await hedera.connect(opts, extensionId);
+      const c = await api.walletChallenge({ purpose, network, address });
+      setStep("Sign the request in your wallet…");
+      const signature = network === "stellar" ? await stellar.sign(opts, c.sign, address) : await hedera.sign(opts, c.sign);
+      setStep("Checking…");
+      await api.walletProve(c.id, signature);
+      setStep("");
+      await onDone(address);
+    } catch (e) {
+      setStep("");
+      setErr(e?.status ? e.message : walletErrorText(e));
+    }
+  }
+
+  async function start() {
+    if (network !== "hedera") return prove();
+    setErr(""); setStep("Looking for Hedera wallets…");
+    const found = await hedera.extensions();
+    setStep("");
+    if (!found.length) return prove();
+    setChoices(found);
+  }
+
+  const icon = <img src={NETWORK[network].icon} alt="" width={20} height={20} style={{ borderRadius: 4 }} />;
+  return (
+    <div data-testid={network + "-" + purpose}>
+      {choices ? (
+        <div className="space-y-2 p-3" style={{ border: "1px solid " + T.rule, borderRadius: 2, background: T.white }}>
+          <p style={{ fontSize: 14, color: T.inkSoft, margin: "0 0 4px" }}>Choose your Hedera wallet:</p>
+          {choices.map((x) => (
+            <Button key={x.id} variant="quiet" onClick={() => prove(x.id)}>
+              <span className="inline-flex items-center gap-2">
+                {x.icon && <img src={x.icon} alt="" width={18} height={18} />}{x.name || "Browser extension"}
+              </span>
+            </Button>
+          ))}
+          <Button variant="quiet" onClick={() => prove()}>A phone wallet (QR code)</Button>
+          <TextLink onClick={() => setChoices(null)}>Cancel</TextLink>
+        </div>
+      ) : (
+        <Button variant="quiet" disabled={!!step} onClick={start}>
+          <span className="inline-flex items-center gap-2">{icon}{step || label}</span>
+        </Button>
+      )}
+      <ErrorText>{err && <span role="alert">{err}</span>}</ErrorText>
+    </div>
+  );
+}
+
+/** Every way to prove a wallet that this site has on: Xaman, Stellar, and Hedera when set up. */
+function WalletButtons({ purpose, opts, onDone, labels }) {
+  return (
+    <div className="space-y-2">
+      {opts.xaman && <XamanRequest purpose={purpose} label={labels.xrpl} onDone={onDone} />}
+      <WalletProof network="stellar" purpose={purpose} opts={opts.stellar} label={labels.stellar} onDone={onDone} />
+      {opts.hedera && <WalletProof network="hedera" purpose={purpose} opts={opts.hedera} label={labels.hedera} onDone={onDone} />}
+    </div>
+  );
+}
+
+/** The Wallets tab: the user's connected wallets on each network, and connecting more. */
+function WalletsPanel({ me }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState("");
   const [note, setNote] = useState("");
   const load = useCallback(() => api.wallets().then(setData).catch((e) => setErr(e.message)), []);
   useEffect(() => { load(); }, [load]);
-  const connected = useCallback(async () => { setNote("Connected. You can now sign in with Xaman."); await load(); }, [load]);
+  const connected = useCallback(async () => { setNote("Connected. You can now sign in with it."); await load(); }, [load]);
 
   async function remove(w) {
     if (!window.confirm("Disconnect " + w.address + "? It can no longer sign in to this account.")) return;
@@ -117,22 +201,26 @@ function XamanPanel({ me }) {
   }
 
   return (
-    <div data-testid="xaman-panel">
-      <Heading>Sign in with Xaman</Heading>
+    <div data-testid="wallets-panel">
+      <Heading>Sign in with a wallet</Heading>
       <Lede>
-        Connect your Xaman account to {me.user.email}, and approving a request in the Xaman app signs you in
-        to this console instead of your password. Your password keeps working too.
+        Connect your wallets to {me.user.email}: Xaman for XRP, a Stellar wallet for XLM (Freighter, xBull,
+        Lobstr) and a Hedera wallet for HBAR (HashPack, Blade, Kabila). Any of them then signs you in to this
+        console instead of your password, which keeps working too. Signing in costs nothing and sends no transaction.
       </Lede>
       {data && data.wallets.length > 0 && (
         <div className="mb-4" style={{ border: "1px solid " + T.rule, borderRadius: 2 }}>
           {data.wallets.map((w, i) => (
-            <div key={w.id} data-testid="xaman-wallet" className="flex flex-wrap justify-between items-center gap-3 px-3 py-2"
+            <div key={w.id} data-testid="connected-wallet" className="flex flex-wrap justify-between items-center gap-3 px-3 py-2"
               style={{ background: i % 2 ? T.band : T.white, fontSize: 14 }}>
-              <span style={{ minWidth: 0 }}>
-                <span style={{ color: T.ink, fontFamily: "ui-monospace, monospace", wordBreak: "break-all" }}>{w.address}</span>
-                <span style={{ display: "block", fontSize: 12, color: T.inkSoft }}>
-                  Connected {new Date(w.addedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
-                  {w.kycApproved ? " · Xaman KYC done" : ""}
+              <span className="flex items-start gap-2" style={{ minWidth: 0 }}>
+                <img src={NETWORK[w.network]?.icon} alt="" width={20} height={20} style={{ borderRadius: 4, marginTop: 2 }} />
+                <span style={{ minWidth: 0 }}>
+                  <span title={w.address} style={{ color: T.ink, fontFamily: "ui-monospace, monospace" }}>{shortAddress(w.address)}</span>
+                  <span style={{ display: "block", fontSize: 12, color: T.inkSoft }}>
+                    {NETWORK[w.network]?.label} · {NETWORK[w.network]?.wallet} · connected {new Date(w.addedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+                    {w.kycApproved ? " · Xaman KYC done" : ""}
+                  </span>
                 </span>
               </span>
               <TextLink onClick={() => remove(w)}>Disconnect</TextLink>
@@ -142,9 +230,13 @@ function XamanPanel({ me }) {
       )}
       {note && <p role="status" style={{ color: T.ink, fontSize: 14, marginBottom: 12 }}>{note}</p>}
       <ErrorText>{err}</ErrorText>
-      {data && (data.xaman
-        ? <XamanRequest purpose="connect" label={data.wallets.length ? "Connect another Xaman account" : "Connect Xaman"} onDone={connected} />
-        : <Note>Xaman isn't set up on this site yet.</Note>)}
+      {data && (
+        <>
+          <WalletButtons purpose="connect" opts={data} onDone={connected}
+            labels={{ xrpl: "Connect Xaman (XRP)", stellar: "Connect a Stellar wallet (XLM)", hedera: "Connect a Hedera wallet (HBAR)" }} />
+          {!data.hedera && <div className="mt-3"><Note>Hedera wallets aren't set up on this site yet.</Note></div>}
+        </>
+      )}
     </div>
   );
 }
@@ -222,7 +314,7 @@ export function NewPassword({ token, onDone }) {
   );
 }
 
-function AuthScreens({ onDone, xaman }) {
+function AuthScreens({ onDone, wallets }) {
   const [mode, setMode] = useState(resetToken() ? "reset" : "signin");
   const [f, setF] = useState({ email: "", password: "", name: "", legalName: "", issuerCode: "", inviteCode: "" });
   const [err, setErr] = useState("");
@@ -267,10 +359,11 @@ function AuthScreens({ onDone, xaman }) {
           <Field label="Password" value={f.password} onChange={set("password")} type="password" autoComplete="current-password" />
           <ErrorText>{err}</ErrorText>
           <Button disabled={busy} onClick={submit}>{busy ? "Signing in…" : "Sign in"}</Button>
-          {xaman && (
+          {wallets && (
             <div className="mt-5 pt-4" style={{ borderTop: "1px solid " + T.rule }}>
-              <p style={{ fontSize: 14, color: T.inkSoft, margin: "0 0 10px" }}>Or, if you've connected Xaman to your account:</p>
-              <XamanRequest purpose="sign_in" label="Sign in with Xaman" onDone={onDone} />
+              <p style={{ fontSize: 14, color: T.inkSoft, margin: "0 0 10px" }}>Or sign in with a wallet you've connected to your account:</p>
+              <WalletButtons purpose="sign_in" opts={wallets} onDone={onDone}
+                labels={{ xrpl: "Sign in with Xaman (XRP)", stellar: "Sign in with a Stellar wallet (XLM)", hedera: "Sign in with a Hedera wallet (HBAR)" }} />
             </div>
           )}
           <div className="mt-5 space-y-2" style={{ fontSize: 14, color: T.inkSoft }}>
@@ -429,7 +522,7 @@ export default function IssuerApp() {
   useEffect(() => { loadMe(); }, [loadMe]);
 
   if (!me) return <Loading error={err} />;
-  if (!me.user || resetToken()) return <AuthScreens onDone={loadMe} xaman={me.xaman} />;
+  if (!me.user || resetToken()) return <AuthScreens onDone={loadMe} wallets={me.wallets} />;
 
   const issuer = me.issuers.find((i) => i.id === picked) || me.issuers[0];
   const signOut = async () => { await api.logout().catch(() => {}); setMe(null); loadMe(); };
@@ -474,7 +567,7 @@ export default function IssuerApp() {
     );
   }
 
-  const extraTabs = [["team", "Team", () => <TeamPanel issuer={issuer} />], ["xaman", "Xaman", () => <XamanPanel me={me} />]];
+  const extraTabs = [["team", "Team", () => <TeamPanel issuer={issuer} />], ["wallets", "Wallets", () => <WalletsPanel me={me} />]];
 
   return <IssuerConsole key={issuer.id} issuerId={issuer.id} header={header} extraTabs={extraTabs}
     onIssuerStatus={(st) => { if (st !== issuer.status) loadMe(); }} />;

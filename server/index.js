@@ -17,6 +17,7 @@ import * as canton from "./canton.js";
 import * as holderKeys from "./holder-keys.js";
 import * as extract from "./extract.js";
 import * as xaman from "./xaman.js";
+import * as wallets from "./wallets.js";
 
 const APP = ["issuer", "platform"].includes(process.env.APP) ? process.env.APP : "holder";
 const PORT = Number(process.env.PORT) || 3000;
@@ -128,19 +129,25 @@ async function migrate() {
       -- The platform owner's own issuers skip both reviews.
       alter table issuers add column if not exists trusted boolean not null default false;
       alter table users add column if not exists platform_role text;
-      -- Xaman accounts an issuer user signs in with, in place of the password. One user per
-      -- address at a time; disconnecting one sets removed_at.
+      -- Wallets an issuer user signs in with, in place of the password: Xaman (xrpl), Stellar or
+      -- Hedera. One user per wallet at a time; disconnecting one sets removed_at.
       create table if not exists user_wallets (
         id text primary key, user_id text not null references users(id) on delete cascade,
         address text not null, kyc_approved boolean, added_at timestamptz not null default now(),
         removed_at timestamptz);
-      create unique index if not exists user_wallets_active_address on user_wallets (address) where removed_at is null;
-      -- Xaman requests: to sign in, or to connect a wallet to the signed-in user. Each is tied to
-      -- the browser that asked (by a cookie) and used once.
+      alter table user_wallets add column if not exists network text not null default 'xrpl';
+      drop index if exists user_wallets_active_address;
+      create unique index if not exists user_wallets_active_wallet on user_wallets (network, address) where removed_at is null;
+      -- Wallet requests (a Xaman request, or a Stellar or Hedera challenge): to sign in, or to
+      -- connect a wallet to the signed-in user. Each is tied to the browser that asked (by a
+      -- cookie) and used once.
       create table if not exists wallet_requests (
         id text primary key, xaman_uuid text not null, purpose text not null,
         user_id text references users(id) on delete cascade, address text, used_at timestamptz,
         expires_at timestamptz not null, created_at timestamptz not null default now());
+      alter table wallet_requests add column if not exists network text not null default 'xrpl';
+      alter table wallet_requests add column if not exists message text;
+      alter table wallet_requests alter column xaman_uuid drop not null;
       alter table invites add column if not exists kind text not null default 'issuer';
       alter table invites alter column issuer_id drop not null;
       update users set platform_role = 'owner' where is_admin and platform_role is null;
@@ -1328,12 +1335,12 @@ if (APP === "issuer") {
 
   app.get("/api/auth/me", wrap(async (req, res) => {
     const u = await currentUser(req);
-    if (!u) return res.json({ user: null, issuers: [], xaman: xaman.configured() });
+    if (!u) return res.json({ user: null, issuers: [], wallets: walletOptions() });
     const iss = await pool.query(
       `select i.id, i.code, i.legal_name, i.status, m.role from memberships m join issuers i on i.id = m.issuer_id
        where m.user_id = $1 order by i.code`, [u.id]);
     res.json({
-      xaman: xaman.configured(),
+      wallets: walletOptions(),
       user: { id: u.id, email: u.email, name: u.name, platformOwner: u.platform_role === "owner" },
       issuers: iss.rows.map((i) => ({ id: i.id, code: i.code, legalName: i.legal_name, status: i.status, role: i.role })),
     });
@@ -1365,26 +1372,46 @@ if (APP === "issuer") {
     res.json({ ok: true });
   }));
 
-  /* ---- Xaman sign-in ---- */
+  /* ---- wallet sign-in: Xaman (XRP), Stellar (XLM) and Hedera (HBAR) ---- */
 
-  // An issuer user connects a Xaman account while signed in; after that, approving a sign-in
-  // request in Xaman signs them in instead of their password. Each request is tied to the browser
-  // that asked for it (by a cookie) and used once.
-  const XCOOKIE = "registrar_xaman";
-  const XAMAN_APPROVE_MINUTES = 5, XAMAN_USE_MINUTES = 10;
-  const xamanCookie = (req) => {
+  // An issuer user connects wallets while signed in; after that, any of them signs in instead of
+  // the password. Xaman approves a SignIn request (scanned as a QR code); a Stellar or Hedera
+  // wallet signs a one-time challenge written here (server/wallets.js). Each request is tied to
+  // the browser that asked for it (by a cookie) and used once. One account per wallet.
+  const XCOOKIE = "registrar_wallet";
+  const WALLET_APPROVE_MINUTES = 5, WALLET_USE_MINUTES = 10;
+  // Wallet requests started per IP per minute.
+  const WALLET_RATE = Number(process.env.WALLET_REQUESTS_PER_MINUTE) || 20;
+  const NETWORKS = ["xrpl", "stellar", "hedera"];
+  const NETWORK_NAME = { xrpl: "Xaman", stellar: "Stellar wallet", hedera: "Hedera wallet" };
+  const walletCookie = (req) => {
     const m = (req.headers.cookie || "").split(/;\s*/).find((p) => p.startsWith(XCOOKIE + "="));
     return m ? decodeURIComponent(m.slice(XCOOKIE.length + 1)) : null;
   };
-  const setXamanCookie = (req, res, value, maxAge) =>
-    res.append("Set-Cookie", `${XCOOKIE}=${encodeURIComponent(value)}; Path=/api/auth/xaman; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${req.secure ? "; Secure" : ""}`);
-  const xamanFail = (e) => { if (e instanceof xaman.XamanError) throw new Reject(502, e.message); throw e; };
+  const setWalletCookie = (req, res, value, maxAge) =>
+    res.append("Set-Cookie", `${XCOOKIE}=${encodeURIComponent(value)}; Path=/api/auth; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${req.secure ? "; Secure" : ""}`);
+  const walletFail = (e) => {
+    if (e instanceof xaman.XamanError || e instanceof wallets.WalletError) throw new Reject(502, e.message);
+    throw e;
+  };
+  // What the browser needs to start a wallet: which networks are on, and Hedera's WalletConnect project.
+  const walletOptions = () => ({
+    xaman: xaman.configured(),
+    stellar: { network: wallets.STELLAR.name, passphrase: wallets.STELLAR.passphrase },
+    hedera: process.env.WALLETCONNECT_PROJECT_ID ? { network: wallets.HEDERA.name, chain: wallets.HEDERA.chain, projectId: process.env.WALLETCONNECT_PROJECT_ID } : null,
+  });
 
-  // This browser's open request and where it stands in Xaman.
+  // This browser's open request, unused and unexpired.
+  async function ownWalletRequest(req, id) {
+    if (!id || walletCookie(req) !== id) return null;
+    return (await pool.query("select * from wallet_requests where id = $1 and used_at is null and expires_at > now()", [id])).rows[0] || null;
+  }
+  const EXPIRED = { state: "failed", error: "This request has expired. Start again." };
+
+  // Where a Xaman request stands.
   async function readXamanRequest(req, id) {
-    if (!id || xamanCookie(req) !== id) return { state: "failed", error: "This request has expired. Start again." };
-    const r = (await pool.query("select * from wallet_requests where id = $1 and used_at is null and expires_at > now()", [id])).rows[0];
-    if (!r) return { state: "failed", error: "This request has expired. Start again." };
+    const r = await ownWalletRequest(req, id);
+    if (!r || r.network !== "xrpl") return EXPIRED;
     let x;
     try { x = await xaman.readSignIn(r.xaman_uuid); } catch (e) {
       if (e instanceof xaman.XamanError) return { state: "failed", error: e.message };
@@ -1395,12 +1422,46 @@ if (APP === "issuer") {
     if (x.identifier !== r.id) return { state: "failed", error: "Xaman returned a different request. Start again." };
     return { state: "signed", address: x.account, request: r };
   }
-  // Uses the request once: whoever gets here first wins.
-  const spendXaman = async (c, id, address) =>
-    (await c.query("update wallet_requests set used_at = now(), address = $2 where id = $1 and used_at is null returning id", [id, address])).rows.length > 0;
 
+  // A proven wallet: signs in with it, or connects it to the signed-in user. Uses the request once.
+  async function completeWallet(req, res, request, address) {
+    const network = request.network;
+    const spend = (c) => c.query("update wallet_requests set used_at = now(), address = $2 where id = $1 and used_at is null returning id", [request.id, address])
+      .then((r) => r.rows.length > 0);
+    if (request.purpose === "sign_in") {
+      const out = await tx(async (c) => {
+        if (!(await spend(c))) throw new Reject(400, "This request was already used. Start again.");
+        const u = (await c.query(
+          "select u.id from user_wallets w join users u on u.id = w.user_id where w.network = $1 and w.address = $2 and w.removed_at is null",
+          [network, address])).rows[0];
+        if (!u) return null;
+        await startSession(req, res, c, u.id);
+        return u;
+      });
+      setWalletCookie(req, res, "", 0);
+      if (!out) throw new Reject(403, "This " + NETWORK_NAME[network] + " isn't connected to a Registrar account. Sign in another way, then connect it in the Wallets tab.");
+      console.log(`[wallet] ${out.id} signed in with ${network} ${address}`);
+      return { ok: true };
+    }
+    const u = await needUser(req);
+    if (request.user_id !== u.id) throw new Reject(400, EXPIRED.error);
+    const kyc = network === "xrpl" ? await xaman.kycApproved(address) : null;
+    await tx(async (c) => {
+      const existing = (await c.query("select user_id from user_wallets where network = $1 and address = $2 and removed_at is null for update",
+        [network, address])).rows[0];
+      if (existing && existing.user_id !== u.id) throw new Reject(409, "This " + NETWORK_NAME[network] + " is already connected to another Registrar account.");
+      if (!(await spend(c))) throw new Reject(400, "This request was already used. Start again.");
+      if (!existing) await c.query("insert into user_wallets (id, user_id, network, address, kyc_approved) values ($1, $2, $3, $4, $5)",
+        [newId("uwl"), u.id, network, address, kyc]);
+    });
+    setWalletCookie(req, res, "", 0);
+    console.log(`[wallet] ${u.id} connected ${network} ${address}`);
+    return { ok: true, address };
+  }
+
+  // Xaman: a SignIn request to scan, checked until approved.
   app.post("/api/auth/xaman/start", wrap(async (req, res) => {
-    if (limited("xaman:" + req.ip)) throw new Reject(429, "Too many attempts. Wait a minute and try again.");
+    if (limited("wallet:" + req.ip, WALLET_RATE)) throw new Reject(429, "Too many attempts. Wait a minute and try again.");
     const purpose = req.body?.purpose === "connect" ? "connect" : "sign_in";
     const u = purpose === "connect" ? await needUser(req) : null;
     if (!xaman.configured()) throw new Reject(503, "Xaman isn't set up on this site yet.");
@@ -1409,11 +1470,11 @@ if (APP === "issuer") {
       identifier: id,
       instruction: purpose === "connect" ? "Connect this account to your Registrar sign-in." : "Sign in to the Registrar.",
       returnUrl: PUBLIC_URL + "/",
-      expireMinutes: XAMAN_APPROVE_MINUTES,
-    }).catch(xamanFail);
-    await pool.query("insert into wallet_requests (id, xaman_uuid, purpose, user_id, expires_at) values ($1, $2, $3, $4, now() + $5::interval)",
-      [id, r.uuid, purpose, u?.id ?? null, XAMAN_USE_MINUTES + " minutes"]);
-    setXamanCookie(req, res, id, XAMAN_USE_MINUTES * 60);
+      expireMinutes: WALLET_APPROVE_MINUTES,
+    }).catch(walletFail);
+    await pool.query("insert into wallet_requests (id, network, xaman_uuid, purpose, user_id, expires_at) values ($1, 'xrpl', $2, $3, $4, now() + $5::interval)",
+      [id, r.uuid, purpose, u?.id ?? null, WALLET_USE_MINUTES + " minutes"]);
+    setWalletCookie(req, res, id, WALLET_USE_MINUTES * 60);
     res.json({ id, link: r.link, qr: r.qrPng });
   }));
 
@@ -1423,51 +1484,65 @@ if (APP === "issuer") {
   }));
 
   app.post("/api/auth/xaman/finish", wrap(async (req, res) => {
-    const id = String(req.body?.id || "");
-    const r = await readXamanRequest(req, id);
+    const r = await readXamanRequest(req, String(req.body?.id || ""));
     if (r.state === "pending") throw new Reject(409, "Approve the request in Xaman first.");
     if (r.state === "failed") throw new Reject(400, r.error);
-    if (r.request.purpose === "sign_in") {
-      const out = await tx(async (c) => {
-        if (!(await spendXaman(c, id, r.address))) throw new Reject(400, "This request was already used. Start again.");
-        const u = (await c.query(
-          "select u.id from user_wallets w join users u on u.id = w.user_id where w.address = $1 and w.removed_at is null", [r.address])).rows[0];
-        if (!u) return null;
-        await startSession(req, res, c, u.id);
-        return u;
-      });
-      setXamanCookie(req, res, "", 0);
-      if (!out) throw new Reject(403, "This Xaman account isn't connected to a Registrar account. Sign in with your email and password, then connect it in the Xaman tab.");
-      console.log(`[xaman] ${out.id} signed in with ${r.address}`);
-      return res.json({ ok: true });
+    res.json(await completeWallet(req, res, r.request, r.address));
+  }));
+
+  // Stellar or Hedera: the challenge for this wallet to sign…
+  app.post("/api/auth/wallet/challenge", wrap(async (req, res) => {
+    if (limited("wallet:" + req.ip, WALLET_RATE)) throw new Reject(429, "Too many attempts. Wait a minute and try again.");
+    const purpose = req.body?.purpose === "connect" ? "connect" : "sign_in";
+    const network = String(req.body?.network || "");
+    const address = String(req.body?.address || "").trim();
+    if (!["stellar", "hedera"].includes(network)) throw new Reject(400, "Choose Stellar or Hedera.");
+    if (network === "hedera" && !process.env.WALLETCONNECT_PROJECT_ID) throw new Reject(503, "Hedera wallets aren't set up on this site yet.");
+    const u = purpose === "connect" ? await needUser(req) : null;
+    const id = newId("wrq");
+    let message;
+    try {
+      message = network === "stellar"
+        ? wallets.stellarChallenge(address, id, WALLET_APPROVE_MINUTES)
+        : wallets.hederaChallenge(address, { site: new URL(PUBLIC_URL).host, nonce: id, minutes: WALLET_APPROVE_MINUTES });
+    } catch (e) {
+      if (e instanceof wallets.WalletError) throw new Reject(400, e.message);
+      throw e;
     }
-    const u = await needUser(req);
-    if (r.request.user_id !== u.id) throw new Reject(400, "This request has expired. Start again.");
-    const kyc = await xaman.kycApproved(r.address);
-    await tx(async (c) => {
-      const existing = (await c.query("select user_id from user_wallets where address = $1 and removed_at is null for update", [r.address])).rows[0];
-      if (existing && existing.user_id !== u.id) throw new Reject(409, "This Xaman account is already connected to another Registrar account.");
-      if (!(await spendXaman(c, id, r.address))) throw new Reject(400, "This request was already used. Start again.");
-      if (!existing) await c.query("insert into user_wallets (id, user_id, address, kyc_approved) values ($1, $2, $3, $4)",
-        [newId("uwl"), u.id, r.address, kyc]);
-    });
-    setXamanCookie(req, res, "", 0);
-    console.log(`[xaman] ${u.id} connected ${r.address}`);
-    res.json({ ok: true, address: r.address });
+    await pool.query(
+      `insert into wallet_requests (id, network, purpose, user_id, address, message, expires_at)
+       values ($1, $2, $3, $4, $5, $6, now() + $7::interval)`,
+      [id, network, purpose, u?.id ?? null, address, message, WALLET_APPROVE_MINUTES + " minutes"]);
+    setWalletCookie(req, res, id, WALLET_APPROVE_MINUTES * 60);
+    res.json({ id, sign: message });
+  }));
+
+  // …and its signature, checked against the wallet's own key.
+  app.post("/api/auth/wallet/prove", wrap(async (req, res) => {
+    if (limited("wallet-prove:" + req.ip, WALLET_RATE)) throw new Reject(429, "Too many attempts. Wait a minute and try again.");
+    const r = await ownWalletRequest(req, String(req.body?.id || ""));
+    if (!r || !["stellar", "hedera"].includes(r.network) || !r.message || !r.address) throw new Reject(400, EXPIRED.error);
+    const signature = String(req.body?.signature || "");
+    if (!signature || signature.length > 20_000) throw new Reject(400, "Your wallet didn't send a signature. Start again.");
+    let ok;
+    if (r.network === "stellar") ok = wallets.stellarSigned(r.address, r.message, signature);
+    else ok = wallets.hederaSigned(await wallets.hederaKey(r.address).catch(walletFail), r.message, signature);
+    if (!ok) throw new Reject(400, "That signature doesn't match the wallet. Start again, and sign with the wallet you chose.");
+    res.json(await completeWallet(req, res, r, r.address));
   }));
 
   app.get("/api/auth/wallets", wrap(async (req, res) => {
     const u = await needUser(req);
-    const w = await pool.query("select id, address, kyc_approved, added_at from user_wallets where user_id = $1 and removed_at is null order by added_at", [u.id]);
-    res.json({ xaman: xaman.configured(), wallets: w.rows.map((x) => ({ id: x.id, address: x.address, kycApproved: x.kyc_approved, addedAt: x.added_at })) });
+    const w = await pool.query("select id, network, address, kyc_approved, added_at from user_wallets where user_id = $1 and removed_at is null order by added_at", [u.id]);
+    res.json({ ...walletOptions(), wallets: w.rows.map((x) => ({ id: x.id, network: x.network, address: x.address, kycApproved: x.kyc_approved, addedAt: x.added_at })) });
   }));
 
   app.post("/api/auth/wallets/remove", wrap(async (req, res) => {
     const u = await needUser(req);
-    const r = await pool.query("update user_wallets set removed_at = now() where id = $1 and user_id = $2 and removed_at is null returning address",
+    const r = await pool.query("update user_wallets set removed_at = now() where id = $1 and user_id = $2 and removed_at is null returning network, address",
       [String(req.body?.id || ""), u.id]);
     if (!r.rows.length) throw new Reject(404, "That wallet isn't connected to your account.");
-    console.log(`[xaman] ${u.id} disconnected ${r.rows[0].address}`);
+    console.log(`[wallet] ${u.id} disconnected ${r.rows[0].network} ${r.rows[0].address}`);
     res.json({ ok: true });
   }));
 

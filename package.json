@@ -14,10 +14,14 @@
     "dev:platform": "APP=platform node server/index.js"
   },
   "dependencies": {
+    "@creit.tech/stellar-wallets-kit": "2.8.0",
     "@grpc/grpc-js": "^1.12.5",
     "@grpc/proto-loader": "^0.7.13",
     "@noble/curves": "^1.8.1",
     "@noble/hashes": "^1.7.1",
+    "@stellar/stellar-sdk": "17.4.0",
+    "@walletconnect/modal": "2.7.0",
+    "@walletconnect/sign-client": "2.26.1",
     "express": "4.21.2",
     "pg": "8.13.1",
     "protobufjs": "^7.4.0",

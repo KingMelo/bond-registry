@@ -71,10 +71,12 @@ export const api = {
   createIssuer: (legalName, issuerCode) => call("POST", "/api/issuers", { legalName, issuerCode }),
   team: (issuer) => call("GET", "/api/team?issuer=" + encodeURIComponent(issuer)),
   invite: (issuer) => call("POST", "/api/team/invite", { issuer }),
-  // Xaman sign-in (issuer console)
+  // Wallet sign-in (issuer console): Xaman, Stellar and Hedera
   xamanStart: (purpose) => call("POST", "/api/auth/xaman/start", { purpose }),
   xamanCheck: (id) => call("POST", "/api/auth/xaman/check", { id }),
   xamanFinish: (id) => call("POST", "/api/auth/xaman/finish", { id }),
+  walletChallenge: (body) => call("POST", "/api/auth/wallet/challenge", body),
+  walletProve: (id, signature) => call("POST", "/api/auth/wallet/prove", { id, signature }),
   wallets: () => call("GET", "/api/auth/wallets"),
   removeWallet: (id) => call("POST", "/api/auth/wallets/remove", { id }),
   // platform console
