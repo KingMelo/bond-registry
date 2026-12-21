@@ -300,7 +300,7 @@ ok(pub.nfts?.length >= 5 && pub.nfts.every((x) => !("setting" in x) && !("error"
   const r = await fetch(I + "/api/issuer/extract", { method: "POST", headers: { "Content-Type": "application/json", Origin: I, Cookie: [...jar].map(([k, v]) => k + "=" + v).join("; ") },
     body: JSON.stringify({ issuer: "iss_kpii", id: "KPII-0001-BD-A00001" }) });
   const html = await r.text(), live = await nftOf("KPII-0001-BD-A00001");
-  ok(r.status === 200 && html.includes("The record on the XRP Ledger") && html.includes(`href="https://testnet.xrpl.org/nft/${live.nftId}"`),
+  ok(r.status === 200 && html.includes("The record on public ledgers") && html.includes(`href="https://testnet.xrpl.org/nft/${live.nftId}"`),
     "the certified extract links to the record's NFT on the ledger");
   ok(html.includes("Earlier NFTs for this record") && !/canton/i.test(html), "and lists its burned NFTs, with no Canton section");
   ok(html.includes("On the ledger: Signed instrument (SHA-256)") && html.includes("Its mint transaction"), "and the fingerprints anchored on the ledger, for the record and the bond");

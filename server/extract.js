@@ -3,7 +3,7 @@
 // Built only from the register's own tables (never from what a browser sends): the entry, its
 // chain of title back to the bond, the documents' SHA-256 fingerprints, every event with the
 // database's own timestamp, each act the assignee signed with what anyone needs to check that
-// signature again, and the record's NFTs on the XRP Ledger, with links. Each extract is kept under its own number
+// signature again, and the record's NFTs on public ledgers, with links. Each extract is kept under its own number
 // with a SHA-256 of its contents, so the register can later confirm a printed copy is one it made.
 import crypto from "node:crypto";
 import * as holderKeys from "./holder-keys.js";
@@ -88,11 +88,12 @@ export async function build(pool, id, { nfts } = {}) {
       response: s.assertion, check: recheck(s, key) });
   }
 
-  // The record's NFTs on the XRP Ledger (live and burned), and its bond's.
+  // The record's NFTs on each ledger (live and burned), and its bond's live ones.
   let xrpl = null;
   if (nfts?.enabled) {
     const all = await nfts.historyFor(pool, [rec.id, bond.id]);
-    xrpl = { network: nfts.network, explorer: nfts.explorer, minter: await nfts.minterAddress(),
+    const info = await nfts.info();
+    xrpl = { ledgers: info.ledgers, network: info.network, explorer: info.explorer, minter: info.minter,
       record: all.filter((n) => n.ref === rec.id), bond: all.filter((n) => n.ref === bond.id && !n.burnedAt) };
   }
 
@@ -148,14 +149,18 @@ const rows = (pairs) => '<table class="kv">' + pairs.filter(Boolean).filter(([, 
 /** The extract as a self-contained page, laid out for US Letter. */
 export function render(ex, { verifyAt } = {}) {
   const r = ex.record, x = ex.xrpl;
-  const net = x?.network === "mainnet" ? "XRP Ledger" : "XRP Ledger testnet";
-  const nftLink = (id) => x.explorer + "/nft/" + id, txLink = (h) => x.explorer + "/transactions/" + h;
-  const holderOf = (n) => n.owner === x.minter ? (n.offerTo ? "the registry, offered to " + n.offerTo : "the registry (" + n.owner + ")") : n.owner;
+  // Older extracts kept only the XRP Ledger's details; every NFT then was on it.
+  const L = (n) => x.ledgers?.[n.ledger || "xrpl"] || { name: "XRP Ledger", network: x.network, account: x.minter };
+  const netOf = (n) => L(n).name + (L(n).network === "mainnet" ? "" : " testnet");
+  const urlOf = (n) => n.url || x.explorer + "/nft/" + n.nftId, txUrlOf = (n, h) => (h === n.mintTx && n.txUrl) || (h === n.burnTx && n.burnTxUrl) || x.explorer + "/transactions/" + h;
+  const holderOf = (n) => n.heldByRegistry ?? n.owner === x.minter ? (n.offerTo ? "the registry, offered to " + n.offerTo : "the registry (" + n.owner + ")") : n.owner + (n.locked ? " (frozen: it can't send it on)" : "");
+  const idText = (n) => n.ledger === "stellar" ? "asset " + n.code + " issued by " + L(n).account : n.nftId;
   const live = x?.record.find((n) => !n.burnedAt), past = (x?.record || []).filter((n) => n.burnedAt);
   // The fingerprints a mint anchored in its transaction's memo.
   const ANCHOR = { instrument: "Signed instrument (SHA-256)", ucc1: "UCC-1 filing number", ucc1File: "UCC-1 filed copy (SHA-256)",
     master: "Master agreement (SHA-256)", ucc3: "UCC-3 filing number", ucc3File: "UCC-3 filed copy (SHA-256)",
     mailing: "Certified mail receipt (SHA-256)", receipt: "Delivery receipt copy (SHA-256)" };
+  const memoRows = (n) => (n?.ledger === "stellar" && n.anchor ? [["Fingerprints JSON (as anchored)", JSON.stringify(n.anchor), true], ["Its SHA-256 (the mint's memo)", n.anchorHash, true]] : []);
   const anchored = (n) => (n?.anchor ? Object.entries(ANCHOR).filter(([k]) => n.anchor[k]).map(([k, label]) => ["On the ledger: " + label, n.anchor[k], true]) : []);
   const sigOk = ex.signatures.filter((s) => s.check.challengeMatches && s.check.signatureValid).length;
   const entryPairs = [
@@ -258,26 +263,28 @@ ${ex.signatures.length ? `<table class="list"><thead><tr><th>#</th><th>Signed (d
 ${ex.signatures.map((s, i) => `<tr><td>A${i + 1}</td><td>${esc(utc(s.signedAt))}</td><td>${esc(ACT[s.act] || s.act)}</td><td class="mono">${esc(s.onRecord)}</td><td class="mono">${esc(s.signer)}</td><td class="mono">${esc(s.publicKey?.fingerprint || "—")}</td><td>${s.check.challengeMatches && s.check.signatureValid ? "Valid" : "Not verified"}</td></tr>`).join("")}
 </table>` : ""}
 
-<h2>6. The record on the XRP Ledger</h2>
-${!x ? "<p>This register doesn't issue NFTs on the XRP Ledger.</p>" : `
-<p>The register issues an NFT on the ${esc(net)} for each assignment in effect, as public proof of it. The register is the record: each NFT is a snapshot of this record's amount, burned and issued again when the record changes. An NFT carries no names, and holding it gives no rights over the assignment.</p>
-${live ? rows([["NFT", { href: nftLink(live.nftId), text: live.nftId }, true], ["Network", net], ["Minted for", usd(live.units)],
-  ["Minted", utc(live.mintedAt)], live.mintTx && ["Mint transaction", { href: txLink(live.mintTx), text: live.mintTx }, true],
+<h2>6. The record on public ledgers</h2>
+${!x ? "<p>This register doesn't issue NFTs on a public ledger.</p>" : `
+<p>The register issues an NFT for each assignment in effect, on one public ledger chosen for it, as public proof of it, and anchors each bond on every ledger it uses. The register is the record: each NFT is a snapshot of this record's amount and documents, burned and issued again when the record changes. An NFT carries no names, and holding it gives no rights over the assignment.</p>
+${live ? rows([["NFT", { href: urlOf(live), text: idText(live) }, true], ["Ledger", netOf(live)], ["Minted for", usd(live.units)],
+  ["Minted", utc(live.mintedAt)], live.mintTx && ["Mint transaction", { href: txUrlOf(live, live.mintTx), text: live.mintTx }, true],
   ["Held by", holderOf(live), true], ["Transfers", live.transferable ? "Its holder can send it on; the register still decides who holds the assignment" : "Locked to its holder; only the registry moves it"],
-  ["Issued by (minting account)", x.minter, true], ...anchored(live)])
+  ["Issued by (the registry's account)", L(live).account, true], ...anchored(live), ...memoRows(live)])
   : "<p>This record has no live NFT: " + (["Issued", "AwaitingCredential", "CredentialRequested"].includes(r.status) ? "one is issued once the assignment takes effect." : ["Redeemed", "Superseded", "Cancelled", "Rejected"].includes(r.status) ? "the record is closed." : "it is being issued.") + "</p>"}
 ${past.length ? `<p>Earlier NFTs for this record, now burned:</p>
-<table class="list"><thead><tr><th>NFT</th><th>For</th><th>Minted</th><th>Burned</th><th>Why</th></tr></thead>
-${past.map((n) => `<tr><td class="mono"><a href="${esc(nftLink(n.nftId))}">${esc(n.nftId.slice(0, 12) + "…" + n.nftId.slice(-6))}</a></td><td>${esc(usd(n.units))}</td><td>${esc(utc(n.mintedAt))}</td><td>${esc(utc(n.burnedAt))}</td><td>${esc(n.burnReason || "")}</td></tr>`).join("")}
+<table class="list"><thead><tr><th>NFT</th><th>Ledger</th><th>For</th><th>Minted</th><th>Burned</th><th>Why</th></tr></thead>
+${past.map((n) => `<tr><td class="mono"><a href="${esc(urlOf(n))}">${esc(n.ledger === "stellar" ? n.code : n.nftId.slice(0, 12) + "…" + n.nftId.slice(-6))}</a></td><td>${esc(netOf(n))}</td><td>${esc(usd(n.units))}</td><td>${esc(utc(n.mintedAt))}</td><td>${esc(utc(n.burnedAt))}</td><td>${esc(n.burnReason || "")}</td></tr>`).join("")}
 </table>` : ""}
-${x.bond.length ? `<p>The bond's own NFT, and the fingerprints its mint transaction anchored on the ledger:</p>` + rows([["The bond's NFT", { href: nftLink(x.bond[0].nftId), text: x.bond[0].nftId }, true],
-  x.bond[0].mintTx && ["Its mint transaction", { href: txLink(x.bond[0].mintTx), text: x.bond[0].mintTx }, true], ...anchored(x.bond[0])]) : ""}`}
+${x.bond.map((b) => `<p>The bond's own NFT on the ${esc(netOf(b))}, and the fingerprints its mint transaction anchored:</p>` + rows([["The bond's NFT", { href: urlOf(b), text: idText(b) }, true],
+  b.mintTx && ["Its mint transaction", { href: txUrlOf(b, b.mintTx), text: b.mintTx }, true], ...anchored(b), ...memoRows(b)])).join("")}`}
 
 <h2>7. How to check this extract</h2>
 <p><strong>The extract itself.</strong> ${verifyAt ? `Enter ${esc(ex.id)} on the Verify page at ${esc(verifyAt)}.` : `Enter ${esc(ex.id)} on the register's public Verify page.`}
 The register answers with the record it was made for, when it was made, and its contents SHA-256, which must equal ${esc(ex.digest)}.</p>
-${live ? `<p><strong>The NFT.</strong> Open ${esc(nftLink(live.nftId))}. Its URI points to its description on the register (with the amount it was minted for), which links to this record on the Verify page, and its issuer is ${esc(x.minter)}.
+${live && live.ledger !== "stellar" ? `<p><strong>The NFT.</strong> Open ${esc(urlOf(live))}. Its URI points to its description on the register (with the amount it was minted for), which links to this record on the Verify page, and its issuer is ${esc(L(live).account)}.
 Its mint transaction carries a memo (type ${esc("bond-registry/anchor/v1")}, JSON) with the fingerprints shown in section 6; they must equal the ones in section 3.</p>` : ""}
+${live && live.ledger === "stellar" ? `<p><strong>The token.</strong> Open ${esc(urlOf(live))}: one indivisible unit (0.0000001) of asset ${esc(live.code)}, issued by ${esc(L(live).account)}, whose home domain names it.
+Its mint transaction's memo is a hash: the SHA-256 of the fingerprints JSON shown in section 6, exactly as printed. Hash that text and compare; the fingerprints must equal the ones in section 3.</p>` : ""}
 <p><strong>A document.</strong> Compute the SHA-256 of the file (for example <code>shasum -a 256 file.pdf</code> or <code>certutil -hashfile file.pdf SHA256</code>) and compare it with section 3. The Verify page does the same in the browser without uploading the file.</p>
 <p><strong>A signed act.</strong> Each act's challenge is the SHA-256 of the JSON array
 <code>["BondInterestRegistry/holder/v2", signer, counter, act, [details…]]</code>; the counter only goes up, so a signature can't be replayed.

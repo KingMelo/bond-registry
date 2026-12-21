@@ -83,7 +83,7 @@ export const api = {
   nftSettings: (issuer, ref, settings) => call("POST", "/api/issuer/nft/settings", { issuer, ref, ...settings }),
   nftReissue: (issuer, ref) => call("POST", "/api/issuer/nft/reissue", { issuer, ref }),
   nftAcceptLink: (issuer, ref) => call("POST", "/api/issuer/nft/accept-link", { issuer, ref }),
-  holderNftWallet: (token, wallet) => call("POST", "/api/holder/nft/wallet", { token, wallet }),
+  holderNftWallet: (token, wallet, ledger) => call("POST", "/api/holder/nft/wallet", { token, wallet, ...(ledger ? { ledger } : {}) }),
   holderNftAccept: (token) => call("POST", "/api/holder/nft/accept-link", { token }),
   // platform console
   summary: () => call("GET", "/api/platform/summary"),

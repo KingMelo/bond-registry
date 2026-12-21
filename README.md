@@ -1,6 +1,6 @@
 # Bond Interest Registry
 
-A register of assigned interests in private bonds. Each assignment is a line on the bond's record, updated as the signed paperwork happens. The register is the record; each approved bond and each assignment in effect also gets an NFT on the XRP Ledger as public, checkable proof of it (see [XRPL NFTs](#xrpl-nfts)). Assignees don't need a wallet. Any number of issuers can register their bonds; one public registry serves all of them.
+A register of assigned interests in private bonds. Each assignment is a line on the bond's record, updated as the signed paperwork happens. The register is the record; each approved bond and each assignment in effect also gets an NFT on a public ledger (the XRP Ledger, or Stellar per record) as public, checkable proof of it (see [XRPL NFTs](#xrpl-nfts) and [Stellar tokens](#stellar-tokens)). Assignees don't need a wallet. Any number of issuers can register their bonds; one public registry serves all of them.
 
 The register in Postgres is the only record. Polygon was retired in November 2026, before anything went live on it; the next ledger is Canton, for private contracts between the parties, and public notice stays with the UCC filings. See the [Canton design](https://claude.ai/artifact/WCxQLzY9Zx8MUep8tTVioe).
 
@@ -62,6 +62,18 @@ Off unless `XRPL_NFTS` is `testnet` or `mainnet` (set on every service; the issu
 3. For the assignee's Xaman button, give the holder service (interest-registry) the same `XAMAN_API_KEY` and `XAMAN_API_SECRET` as the issuer service (Railway references work: `${{registrar.XAMAN_API_KEY}}`).
 4. Deploy. The first sync mints the bond and assignment NFTs on mainnet; the testnet ones stay on testnet and are no longer shown.
 5. Keep the account above `XRPL_LOW_XRP`; the console shows a warning before it runs out.
+
+## Stellar tokens
+
+Off unless `STELLAR_NFTS` is `testnet` or `mainnet` (set on every service). With more than one ledger on, **each bond is anchored on every one**, and **each assignment's NFT lives on one ledger**, chosen per record: `NFT_DEFAULT_LEDGER` (`xrpl` unless set), changed by the issuer (console, "Ledger for this record's NFT") or the assignee (portal). Changing it burns the NFT on the old ledger ("the record's NFT moved to Stellar") and issues one on the new.
+
+- **The token:** asset `BR` + 10 characters, issued by the registry's issuing account; one indivisible unit (0.0000001) exists. The issuing account has `AUTH_REVOCABLE` and `AUTH_CLAWBACK_ENABLED`, and the registry's host as its home domain, so wallets read each live token's name and image from `/.well-known/stellar.toml` on the public registry.
+- **Mint:** one transaction, signed by the issuing account and the registry's vault account: the vault trusts the asset (limit one unit) and the issuer pays it the unit. Its memo is a hash: the SHA-256 of the fingerprints JSON (the same fields as on the XRP Ledger), which the database and the certified extract keep in full, so anyone can hash it and compare.
+- **To a wallet:** a claimable balance from the vault, claimable by the assignee's wallet (and by the vault, to take it back). The assignee claims it in their wallet (LOBSTR lists it under pending payments), which adds the asset as it does.
+- **Locked by default:** once claimed, the holder's trustline is set to "authorized to maintain liabilities" only, so it can't be sent on. Transferable tokens stay authorized; the register follows them to whoever holds them, and the wallet on record follows too.
+- **Burn:** in the vault, the unit is paid back to the issuer and the trustline closed; in a wallet, it is clawed back; offered, the vault reclaims it first. A holder paying it back to the issuing account burns it, and the registry issues it again.
+- **Accounts:** `STELLAR_NFT_SECRET` (issuing) and `STELLAR_VAULT_SECRET` (vault) on the issuer service. On testnet, if unset, both are made through Friendbot and kept sealed in the database. Each needs XLM for fees and reserves (about 0.5 XLM per token the vault holds). The console warns below `STELLAR_LOW_XLM` (default 5).
+- The sync runs with the XRP Ledger's (`STELLAR_SYNC_MS`, Horizon at `STELLAR_HORIZON_URL`). Tested by `e2e/stellar-nfts-e2e.mjs` against the real Stellar testnet.
 
 ## Running locally
 

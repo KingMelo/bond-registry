@@ -151,66 +151,90 @@ const NFT_NOT_YET = ["AwaitingCredential", "CredentialRequested", "Issued"];
 const NFT_CLOSED = ["Redeemed", "Superseded", "Cancelled", "Rejected"];
 
 /** Where an NFT is, in words: with the registry, offered to a wallet, or held by one. */
-export function nftWhere(n, ledger) {
+export function nftWhere(n) {
   if (!n?.nftId) return null;
-  if (n.owner === ledger?.minter) return n.offerTo ? "Offered to " + shortAddr(n.offerTo) + ", waiting for them to accept" : "Held by the registry";
-  return "Held by " + shortAddr(n.owner);
+  if (n.heldByRegistry) return n.offerTo ? "Offered to " + shortAddr(n.offerTo) + ", waiting for them to accept" : "Held by the registry";
+  return "Held by " + shortAddr(n.owner) + (n.locked ? " (frozen there: it can't be sent on)" : "");
 }
+const LEDGER_LONG = { xrpl: "the XRP Ledger", stellar: "Stellar", hedera: "Hedera" };
+const netName = (info, l) => (LEDGER_LONG[l] || l) + (info?.ledgers?.[l]?.network === "mainnet" ? "" : " testnet");
+const nftLabel = (n) => (n.ledger === "stellar" ? n.code : shortHash(n.nftId));
+const WALLET_FIELD = { xrpl: ["Assignee's XRP wallet (optional)", "r…"], stellar: ["Assignee's Stellar wallet (optional)", "G…"] };
+const linkCss = { color: T.ink, textDecoration: "underline" };
 
-function NftPanel({ issuerId, a, bond, nft, ledger, flash }) {
-  const isBond = !!bond;
-  const [wallet, setWallet] = useState(nft?.setting?.wallet || "");
-  const [transferable, setTransferable] = useState(!!nft?.setting?.transferable);
+function NftPanel({ issuerId, a, nfts, ledger, flash }) {
+  const mine = (nfts || []).filter((x) => x.ref === a.id);
+  const setting = mine.find((x) => x.setting)?.setting;
+  const at = setting?.ledger || mine.find((x) => x.nftId)?.ledger || ledger.default || "xrpl";
+  const nft = mine.find((x) => x.ledger === at && x.nftId) || mine.find((x) => x.nftId) || mine.find((x) => x.ledger === at) || mine[0];
+  const error = mine.find((x) => x.error)?.error;
+  const on = Object.keys(ledger.ledgers || { xrpl: 1 });
+  const [wallet, setWallet] = useState(setting?.wallet || "");
+  const [transferable, setTransferable] = useState(!!setting?.transferable);
+  const [pick, setPick] = useState(at);
   const [busy, setBusy] = useState(false);
   const [link, setLink] = useState(null);
-  const savedWallet = nft?.setting?.wallet || "", savedTransferable = !!nft?.setting?.transferable;
-  useEffect(() => { setWallet(savedWallet); setTransferable(savedTransferable); }, [savedWallet, savedTransferable]);
-  const status = isBond ? null : a.status;
-  const due = isBond || (!NFT_NOT_YET.includes(status) && !NFT_CLOSED.includes(status) && Number(a.units) > 0);
-  const ref = isBond ? bond.id : a.id;
-  const net = ledger.network === "mainnet" ? "XRP Ledger" : "XRP Ledger testnet";
+  const savedWallet = setting?.wallet || "", savedTransferable = !!setting?.transferable;
+  useEffect(() => { setWallet(savedWallet); setTransferable(savedTransferable); setPick(at); }, [savedWallet, savedTransferable, at]);
+  const status = a.status;
+  const due = !NFT_NOT_YET.includes(status) && !NFT_CLOSED.includes(status) && Number(a.units) > 0;
+  const ref = a.id;
+  const funds = ledger.ledgers?.[at]?.funds;
   const run = async (fn, done) => {
     setBusy(true);
     try { await fn(); if (done) flash(done); } catch (e) { flash(e.message); } finally { setBusy(false); }
   };
-  const changed = wallet.trim() !== savedWallet || transferable !== savedTransferable;
+  const changed = wallet.trim() !== savedWallet || transferable !== savedTransferable || pick !== at;
+  const [wLabel, wPh] = WALLET_FIELD[pick] || WALLET_FIELD.xrpl;
   return (
     <div className="mt-5 mb-4" data-testid="nft-panel">
-      <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 6 }}>NFT on the {net}</div>
+      <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 6 }}>NFT on {netName(ledger, at)}</div>
       <Rows data={[
-        ["NFT", nft?.nftId ? <a href={ledger.explorer + "/nft/" + nft.nftId} target="_blank" rel="noreferrer" style={{ color: T.ink, textDecoration: "underline" }}>{shortHash(nft.nftId)}</a>
+        ["NFT", nft?.nftId ? <a href={nft.url} target="_blank" rel="noreferrer" style={linkCss}>{nftLabel(nft)}</a>
           : nft?.mintTx ? "Being minted…"
           : due ? "Waiting to be minted" : NFT_CLOSED.includes(status) ? "None: the record is closed" : "Minted once the assignment takes effect"],
+        nft?.nftId && nft.ledger !== at && ["Moving", "To " + netName(ledger, at) + "; this one is burned once the new one is minted"],
         nft?.nftId && ["Minted for", usd(nft.units)],
-        nft?.nftId && ["Where it is", nftWhere(nft, ledger)],
-        nft?.nftId && nft.mintTx && ["Fingerprints on the ledger", <a href={ledger.explorer + "/transactions/" + nft.mintTx} target="_blank" rel="noreferrer" style={{ color: T.ink, textDecoration: "underline" }}>
-          {nft.anchor ? Object.keys(nft.anchor).filter((k) => /instrument|File|master/.test(k)).length + " in the mint transaction's memo" : "In the mint transaction"}</a>],
-        nft?.nftId && !isBond && ["Transfers", nft.transferable ? "The holder can send it on; the register still decides who holds the assignment" : "Locked to its holder; the registry moves it"],
+        nft?.nftId && ["Where it is", nftWhere(nft)],
+        nft?.nftId && nft.txUrl && ["Fingerprints on the ledger", <a href={nft.txUrl} target="_blank" rel="noreferrer" style={linkCss}>
+          {nft.anchor ? Object.keys(nft.anchor).filter((k) => /instrument|File|master|mailing|receipt/.test(k)).length + " in the mint transaction" + (nft.ledger === "stellar" ? " (its memo is their SHA-256)" : "'s memo") : "In the mint transaction"}</a>],
+        nft?.nftId && ["Transfers", nft.transferable ? "The holder can send it on; the register still decides who holds the assignment" : "Locked to its holder; the registry moves it"],
       ]} />
-      {ledger.funds?.low && <div className="mt-2"><Note kind="warn">The registry's minting account has {ledger.funds.spare.toFixed(2)} XRP to spare.
-        Add XRP to {ledger.minter} to keep issuing and moving NFTs.</Note></div>}
-      {nft?.error && <div className="mt-2"><Note kind="caution">The last attempt on the ledger didn't go through: {nft.error} It's tried again automatically.</Note></div>}
-      {!isBond && (
-        <div className="mt-3">
-          <Field label="Assignee's XRP wallet (optional)" value={wallet} onChange={setWallet} placeholder="r…" mono
-            hint={"The NFT is offered to this wallet and the assignee accepts it there. Without one, the registry holds it for them."
-              + (transferable ? " When the holder sends it on, this follows it to the new wallet." : "")} />
-          <label className="flex items-start gap-2 mb-3" style={{ fontSize: 14, color: T.ink, fontFamily: sans, cursor: "pointer" }}>
-            <input type="checkbox" checked={transferable} onChange={(e) => setTransferable(e.target.checked)} style={{ marginTop: 3 }} />
-            <span>Let the holder send it on themselves
-              <span style={{ display: "block", fontSize: 12, color: T.inkSoft, lineHeight: 1.5 }}>
-                Off: only the registry moves it. Changing this burns the NFT and issues a new one.</span></span>
-          </label>
-          {changed && <Button disabled={busy} onClick={() => run(() => api.nftSettings(issuerId, ref, { wallet: wallet.trim(), transferable }), "Saved. The ledger catches up in a few seconds.")}>
-            {busy ? "Saving…" : "Save NFT settings"}</Button>}
-          <div className="mt-2 flex gap-4 flex-wrap">
-            {nft?.offerId && ledger.xaman && <TextBtn onClick={() => run(async () => setLink((await api.nftAcceptLink(issuerId, ref)).link))}>Xaman link for the assignee to accept it</TextBtn>}
-            {nft?.nftId && <TextBtn onClick={() => run(() => api.nftReissue(issuerId, ref), "The old NFT is burned; a new one follows in a few seconds.")}>Burn and re-issue</TextBtn>}
+      {funds?.low && <div className="mt-2"><Note kind="warn">The registry's account on {netName(ledger, at)} has {Number(funds.spare).toFixed(2)} {funds.unit} to spare.
+        Add {funds.unit} to {ledger.ledgers[at].account} to keep issuing and moving NFTs.</Note></div>}
+      {error && <div className="mt-2"><Note kind="caution">The last attempt on the ledger didn't go through: {error} It's tried again automatically.</Note></div>}
+      <div className="mt-3">
+        {on.length > 1 && (
+          <div className="mb-3">
+            <div style={{ fontSize: 13, color: T.ink, marginBottom: 4 }}>Ledger for this record's NFT</div>
+            <select value={pick} onChange={(e) => { setPick(e.target.value); if (e.target.value !== at) setWallet(""); }} data-testid="nft-ledger"
+              style={{ fontFamily: sans, fontSize: 14, padding: "6px 8px", border: "1px solid " + T.rule, borderRadius: 2, background: T.white, color: T.ink }}>
+              {on.map((l) => <option key={l} value={l}>{netName(ledger, l)}</option>)}
+            </select>
+            {pick !== at && <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 4 }}>The NFT on {netName(ledger, at)} is burned and a new one is issued on {netName(ledger, pick)}.</div>}
           </div>
-          {link && <div className="mt-2"><Note>Send this to the assignee. It opens Xaman to accept the NFT (good for 24 hours):<br />
-            <a href={link} target="_blank" rel="noreferrer" style={{ color: T.ink, wordBreak: "break-all" }}>{link}</a></Note></div>}
+        )}
+        <Field label={wLabel} value={wallet} onChange={setWallet} placeholder={wPh} mono
+          hint={(pick === "stellar" ? "The token is sent to this wallet as a claimable balance, and the assignee claims it there."
+            : "The NFT is offered to this wallet and the assignee accepts it there.") + " Without one, the registry holds it for them."
+            + (transferable ? " When the holder sends it on, this follows it to the new wallet." : "")} />
+        <label className="flex items-start gap-2 mb-3" style={{ fontSize: 14, color: T.ink, fontFamily: sans, cursor: "pointer" }}>
+          <input type="checkbox" checked={transferable} onChange={(e) => setTransferable(e.target.checked)} style={{ marginTop: 3 }} />
+          <span>Let the holder send it on themselves
+            <span style={{ display: "block", fontSize: 12, color: T.inkSoft, lineHeight: 1.5 }}>
+              Off: only the registry moves it. Changing this burns the NFT and issues a new one.</span></span>
+        </label>
+        {changed && <Button disabled={busy} onClick={() => run(() => api.nftSettings(issuerId, ref, { wallet: wallet.trim(), transferable, ledger: pick }), "Saved. The ledger catches up in a few seconds.")}>
+          {busy ? "Saving…" : "Save NFT settings"}</Button>}
+        <div className="mt-2 flex gap-4 flex-wrap">
+          {nft?.offerId && nft.ledger === "xrpl" && ledger.xaman && <TextBtn onClick={() => run(async () => setLink((await api.nftAcceptLink(issuerId, ref)).link))}>Xaman link for the assignee to accept it</TextBtn>}
+          {nft?.nftId && <TextBtn onClick={() => run(() => api.nftReissue(issuerId, ref), "The old NFT is burned; a new one follows in a few seconds.")}>Burn and re-issue</TextBtn>}
         </div>
-      )}
+        {nft?.offerId && nft.ledger === "stellar" && <div className="mt-2" style={{ fontSize: 12, color: T.inkSoft, wordBreak: "break-all" }}>
+          Waiting for the assignee to claim it in their Stellar wallet: claimable balance {nft.offerId}</div>}
+        {link && <div className="mt-2"><Note>Send this to the assignee. It opens Xaman to accept the NFT (good for 24 hours):<br />
+          <a href={link} target="_blank" rel="noreferrer" style={{ color: T.ink, wordBreak: "break-all" }}>{link}</a></Note></div>}
+      </div>
     </div>
   );
 }
@@ -941,15 +965,16 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                 ["Redeemed and retired", usd(bond.redeemed)],
                 ["Unassigned", usd(bond.unassigned)],
                 ["Check", reconciled(activeBond) ? "Reconciled — the lines add up to the total" : "Mismatch — activity frozen"],
-                nftLedger?.funds?.low && ["Minting account", <span data-testid="nft-funds-low" style={{ color: T.red }}>
-                  {nftLedger.funds.spare.toFixed(2)} XRP to spare. Add XRP to {nftLedger.minter} to keep issuing NFTs.</span>],
-                nftLedger && bond.review === "approved" && (() => {
-                  const n = nfts.find((x) => x.ref === bond.id);
-                  return ["XRPL NFT", n?.nftId
-                    ? <span data-testid="bond-nft"><a href={nftLedger.explorer + "/nft/" + n.nftId} target="_blank" rel="noreferrer" style={{ color: T.ink, textDecoration: "underline" }}>{shortHash(n.nftId)}</a> · {nftWhere(n, nftLedger)}
-                      {n.anchor && n.mintTx && <> · <a href={nftLedger.explorer + "/transactions/" + n.mintTx} target="_blank" rel="noreferrer" style={{ color: T.ink, textDecoration: "underline" }}>fingerprints anchored</a></>}</span>
+                ...Object.entries(nftLedger?.ledgers || {}).filter(([, i]) => i.funds?.low).map(([l, i]) => [netName(nftLedger, l) + " account",
+                  <span data-testid={l === "xrpl" ? "nft-funds-low" : "nft-funds-low-" + l} style={{ color: T.red }}>
+                    {Number(i.funds.spare).toFixed(2)} {i.funds.unit} to spare. Add {i.funds.unit} to {i.account} to keep issuing NFTs.</span>]),
+                ...(nftLedger && bond.review === "approved" ? Object.keys(nftLedger.ledgers || { xrpl: 1 }).map((l) => {
+                  const n = nfts.find((x) => x.ref === bond.id && (x.ledger || "xrpl") === l);
+                  return [l === "stellar" ? "Stellar token" : "XRPL NFT", n?.nftId
+                    ? <span data-testid={l === "xrpl" ? "bond-nft" : "bond-nft-" + l}><a href={n.url} target="_blank" rel="noreferrer" style={linkCss}>{nftLabel(n)}</a> · {nftWhere(n)}
+                      {n.anchor && n.txUrl && <> · <a href={n.txUrl} target="_blank" rel="noreferrer" style={linkCss}>fingerprints anchored</a></>}</span>
                     : n?.error ? "Not minted yet: " + n.error : "Being minted…"];
-                })(),
+                }) : []),
               ]} />
             </div>
 
@@ -1175,7 +1200,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                     ? (a.passkeyMail || a.instrumentMail) + (isChild ? " · passkey (instrument from the assignor)" : " · instrument and passkey")
                     : "Not yet mailed"]]),
             ]} />
-            {nftLedger && <NftPanel issuerId={issuerId} a={a} nft={nfts.find((x) => x.ref === a.id)} ledger={nftLedger} flash={flash} />}
+            {nftLedger && <NftPanel issuerId={issuerId} a={a} nfts={nfts} ledger={nftLedger} flash={flash} />}
             <div className="mt-2 mb-4" data-testid="print-extract">
               <TextBtn onClick={() => openExtract("/api/issuer/extract", { issuer: issuerId, id: a.id }).catch((e) => flash(e.message))}>
                 Print a certified extract of {a.id}

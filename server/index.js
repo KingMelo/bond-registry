@@ -18,7 +18,7 @@ import * as holderKeys from "./holder-keys.js";
 import * as extract from "./extract.js";
 import * as xaman from "./xaman.js";
 import * as wallets from "./wallets.js";
-import * as nfts from "./xrpl-nfts.js";
+import * as nfts from "./nfts.js";
 
 const APP = ["issuer", "platform"].includes(process.env.APP) ? process.env.APP : "holder";
 const PORT = Number(process.env.PORT) || 3000;
@@ -481,8 +481,7 @@ async function readState(bondFilter, params) {
     events: events.rows.map((r) => ({ ...r.data, eid: r.eid })),
     responseDays: RESPONSE_DAYS,
     ...(nfts.enabled ? { nfts: await nfts.listFor(pool, [...bonds.rows.map((r) => r.data.id), ...regs.rows.map((r) => r.data.id)], { withErrors: APP === "issuer" }),
-      nftLedger: { network: nfts.network, explorer: nfts.explorer, minter: await nfts.minterAddress(), xaman: APP !== "platform" && xaman.configured(),
-        ...(APP === "issuer" ? { funds: await nfts.funds() } : {}) } } : {}),
+      nftLedger: await nfts.info({ issuer: APP === "issuer", xaman: APP !== "platform" && xaman.configured() }) } : {}),
   };
 }
 
@@ -1164,7 +1163,7 @@ if (APP === "holder") {
   }));
   // ---- The assignee's own NFT: they record the XRP wallet it goes to, and get a Xaman request to accept it.
   async function holderNft(req) {
-    if (!nfts.enabled) throw new Reject(404, "XRPL NFTs aren't switched on for this registry.");
+    if (!nfts.enabled) throw new Reject(404, "NFTs aren't switched on for this registry.");
     const session = needSession(req.body?.token);
     if (isLender(session.id)) throw new Reject(403, "The NFT is the assignee's; a lender can't change it.");
     const rec = (await pool.query("select bond, data from assignments where id = $1", [session.id])).rows[0];
@@ -1174,13 +1173,16 @@ if (APP === "holder") {
   app.post("/api/holder/nft/wallet", wrap(async (req, res) => {
     const rec = await holderNft(req);
     const w = String(req.body?.wallet || "").trim() || null;
-    if (w && !nfts.addressOk(w)) throw new Reject(400, "That isn't an XRP Ledger address (it starts with r).");
-    if (w && w === await nfts.minterAddress()) throw new Reject(400, "That's the registry's own account. Enter your wallet's address.");
+    const cur = (await pool.query("select ledger from xrpl_nft_refs where ref = $1", [rec.data.id])).rows[0];
+    const ledger = req.body?.ledger ? String(req.body.ledger) : nfts.ledgerFor(cur?.ledger);
+    if (!nfts.ledgers.includes(ledger)) throw new Reject(400, "Choose a ledger the registry issues on: " + nfts.ledgers.map((l) => nfts.LEDGER_NAME[l]).join(", ") + ".");
+    const bad = await nfts.checkWallet(ledger, w);
+    if (bad) throw new Reject(400, bad);
     await tx(async (c) => {
-      await c.query(`insert into xrpl_nft_refs (ref, wallet, updated_at, updated_by) values ($1, $2, now(), 'assignee')
-        on conflict (ref) do update set wallet = excluded.wallet, updated_at = now(), updated_by = 'assignee'`, [rec.data.id, w]);
+      await c.query(`insert into xrpl_nft_refs (ref, wallet, ledger, updated_at, updated_by) values ($1, $2, $3, now(), 'assignee')
+        on conflict (ref) do update set wallet = excluded.wallet, ledger = excluded.ledger, updated_at = now(), updated_by = 'assignee'`, [rec.data.id, w, ledger]);
       await c.query("insert into events (eid, bond, assignment, data) values ($1, $2, $3, $4)", [crypto.randomUUID(), rec.bond, rec.data.id,
-        { bond: rec.bond, id: rec.data.id, t: stampNow(), ev: w ? "NFTWalletRecorded" : "NFTWalletRemoved", actor: "HOLDER", ref: w || "—" }]);
+        { bond: rec.bond, id: rec.data.id, t: stampNow(), ev: w ? "NFTWalletRecorded" : "NFTWalletRemoved", actor: "HOLDER", ref: nfts.LEDGER_NAME[ledger] + " " + (w || "—") }]);
       await bump(c);
       await nfts.requestSync(c, rec.bond);
     });
@@ -1189,15 +1191,21 @@ if (APP === "holder") {
   app.post("/api/holder/nft/accept-link", wrap(async (req, res) => {
     const rec = await holderNft(req);
     if (!xaman.configured()) throw new Reject(404, "Xaman isn't set up on this site. Accept the offer in your wallet with its offer ID.");
-    const row = (await nfts.listFor(pool, [rec.data.id]))[0];
-    if (!row?.offerId) throw new Reject(409, "There's no NFT waiting for you to accept yet.");
+    const row = (await nfts.listFor(pool, [rec.data.id])).find((x) => x.ledger === "xrpl");
+    if (!row?.offerId) throw new Reject(409, "There's no NFT waiting for you to accept on the XRP Ledger yet.");
     try {
       res.json(await xaman.createPayload({ txjson: { TransactionType: "NFTokenAcceptOffer", NFTokenSellOffer: row.offerId, Account: row.offerTo },
         instruction: "Accept the NFT for your assignment " + rec.data.id + ".", expireMinutes: 60,
-        network: nfts.network === "mainnet" ? "MAINNET" : "TESTNET" }));
+        network: nfts.xrpl.network === "mainnet" ? "MAINNET" : "TESTNET" }));
     } catch (e) { throw new Reject(502, e.message); }
   }));
 
+  // Stellar wallets find each token's name and image here, through the issuing account's home domain.
+  app.get("/.well-known/stellar.toml", wrap(async (req, res) => {
+    const t = nfts.ledgers.includes("stellar") ? await nfts.stellar.toml(pool) : null;
+    if (!t) throw new Reject(404, "This registry issues no Stellar tokens.");
+    res.set("Access-Control-Allow-Origin", "*").set("Cache-Control", "public, max-age=300").type("text/plain").send(t);
+  }));
   // An NFT's metadata (its URI on the ledger points here): what wallets and explorers show for it.
   app.get("/api/nft/:ref", wrap(async (req, res) => {
     const ref = String(req.params.ref || "").toUpperCase();
@@ -1771,7 +1779,7 @@ if (APP === "issuer") {
       await canton.syncBond(pool, b.id).catch((e) => console.error("Canton: prior instruments on", b.id, "-", e.message));
     // XRPL NFTs follow in the background: minting takes a few seconds per ledger transaction.
     if (nfts.enabled) for (const id of new Set([...bonds.map((b) => b.id), ...reg.map((a) => a.bond)]))
-      nfts.syncBond(id).catch((e) => console.error("XRPL: syncing", id, "-", e.message));
+      nfts.syncBond(id).catch((e) => console.error("NFTs: syncing", id, "-", e.message));
     res.json(nv);
   }));
 
@@ -1829,7 +1837,7 @@ if (APP === "issuer") {
 
   // ---- XRPL NFTs: the issuer's choices for a record's NFT.
   async function nftAccess(req) {
-    if (!nfts.enabled) throw new Reject(404, "XRPL NFTs aren't switched on for this registry.");
+    if (!nfts.enabled) throw new Reject(404, "NFTs aren't switched on for this registry.");
     const { issuer, ref } = req.body || {};
     const m = await membership(req, issuer);
     if (m.status !== "approved") throw new Reject(403, "This issuer can't change anything right now.");
@@ -1843,13 +1851,16 @@ if (APP === "issuer") {
     const { m, rec } = await nftAccess(req);
     const { transferable, wallet } = req.body || {};
     const w = wallet == null || String(wallet).trim() === "" ? null : String(wallet).trim();
-    if (w && !nfts.addressOk(w)) throw new Reject(400, "That isn't an XRP Ledger address (r…).");
-    if (w && w === await nfts.minterAddress()) throw new Reject(400, "That's the registry's own minting account.");
-    await pool.query(`insert into xrpl_nft_refs (ref, transferable, wallet, updated_at, updated_by) values ($1, $2, $3, now(), $4)
-      on conflict (ref) do update set transferable = excluded.transferable, wallet = excluded.wallet, updated_at = now(), updated_by = excluded.updated_by`,
-      [rec.data.id, !!transferable, w, m.user.email]);
+    const cur = (await pool.query("select ledger from xrpl_nft_refs where ref = $1", [rec.data.id])).rows[0];
+    const ledger = req.body?.ledger ? String(req.body.ledger) : nfts.ledgerFor(cur?.ledger);
+    if (!nfts.ledgers.includes(ledger)) throw new Reject(400, "Choose a ledger the registry issues on: " + nfts.ledgers.map((l) => nfts.LEDGER_NAME[l]).join(", ") + ".");
+    const bad = await nfts.checkWallet(ledger, w);
+    if (bad) throw new Reject(400, bad);
+    await pool.query(`insert into xrpl_nft_refs (ref, transferable, wallet, ledger, updated_at, updated_by) values ($1, $2, $3, $4, now(), $5)
+      on conflict (ref) do update set transferable = excluded.transferable, wallet = excluded.wallet, ledger = excluded.ledger, updated_at = now(), updated_by = excluded.updated_by`,
+      [rec.data.id, !!transferable, w, ledger, m.user.email]);
     await bump(pool);
-    nfts.syncBond(rec.bond).catch((e) => console.error("XRPL: syncing", rec.bond, "-", e.message));
+    nfts.syncBond(rec.bond).catch((e) => console.error("NFTs: syncing", rec.bond, "-", e.message));
     res.json({ ok: true });
   }));
 
@@ -1857,7 +1868,7 @@ if (APP === "issuer") {
   app.post("/api/issuer/nft/reissue", wrap(async (req, res) => {
     const { rec } = await nftAccess(req);
     try { await nfts.reissue(rec.data.id); } catch (e) { throw new Reject(502, e.message); }
-    nfts.syncBond(rec.bond).catch((e) => console.error("XRPL: syncing", rec.bond, "-", e.message));
+    nfts.syncBond(rec.bond).catch((e) => console.error("NFTs: syncing", rec.bond, "-", e.message));
     res.json({ ok: true });
   }));
 
@@ -1865,12 +1876,12 @@ if (APP === "issuer") {
   app.post("/api/issuer/nft/accept-link", wrap(async (req, res) => {
     const { rec } = await nftAccess(req);
     if (!xaman.configured()) throw new Reject(404, "Xaman isn't set up on this site.");
-    const row = (await nfts.listFor(pool, [rec.data.id]))[0];
-    if (!row?.offerId) throw new Reject(409, "There's no open offer for this NFT yet.");
+    const row = (await nfts.listFor(pool, [rec.data.id])).find((x) => x.ledger === "xrpl");
+    if (!row?.offerId) throw new Reject(409, "There's no open offer for this NFT on the XRP Ledger yet.");
     try {
       const p = await xaman.createPayload({ txjson: { TransactionType: "NFTokenAcceptOffer", NFTokenSellOffer: row.offerId, Account: row.offerTo },
         instruction: "Accept the NFT for assignment " + rec.data.id + " on the register.", expireMinutes: 60 * 24,
-        network: nfts.network === "mainnet" ? "MAINNET" : "TESTNET" });
+        network: nfts.xrpl.network === "mainnet" ? "MAINNET" : "TESTNET" });
       res.json(p);
     } catch (e) { throw new Reject(502, e.message); }
   }));

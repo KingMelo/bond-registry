@@ -405,41 +405,57 @@ const ORIGIN_SAY = { Issuer: "Issued directly by the issuer", AssignOut: "Assign
   Replacement: "Replaces an earlier record" };
 const linkStyle = { color: T.ink, textDecoration: "underline", textUnderlineOffset: 2 };
 // "DeliveryReceiptRecorded" → "Delivery receipt recorded"
-const NFT_SAY = { NFTMinted: "NFT minted on the XRP Ledger", NFTBurned: "NFT burned", NFTOffered: "NFT offered to the assignee's wallet",
-  NFTAccepted: "NFT accepted into the assignee's wallet", NFTTransferred: "NFT sent on by its holder" };
-const sayEvent = (ev) => NFT_SAY[ev] || String(ev || "").replace(/([a-z])([A-Z0-9])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase())
+const NFT_SAY = { NFTMinted: "NFT minted on ", NFTBurned: "NFT burned on ", NFTOffered: "NFT offered to the assignee's wallet on ",
+  NFTAccepted: "NFT accepted into the assignee's wallet on ", NFTTransferred: "NFT sent on by its holder on " };
+// NFT events name their ledger in the reference ("Stellar …"); older ones were all on the XRP Ledger.
+const sayEvent = (ev, ref) => NFT_SAY[ev] ? NFT_SAY[ev] + (/^Stellar /.test(ref || "") ? "Stellar" : "the XRP Ledger") : String(ev || "").replace(/([a-z])([A-Z0-9])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase())
   .replace(/ (\w)/g, (m) => m.toLowerCase()).replace(/ ucc/g, " UCC");
 
-// An NFT on the XRP Ledger, as the verify page shows it: a link to the ledger, its amount, where it is.
-function nftRow(nfts, ledger, ref, amountNow) {
-  if (!ledger) return null;
-  const n = (nfts || []).find((x) => x.ref === ref);
-  if (!n?.nftId) return null;
-  const where = n.owner === ledger.minter ? (n.offerTo ? "held by the registry, offered to the assignee's wallet" : "held by the registry")
-    : "held by " + n.owner.slice(0, 6) + "…" + n.owner.slice(-4);
-  const label = ledger.network === "mainnet" ? "XRP Ledger NFT" : "XRP Ledger NFT (testnet)";
-  return [label, <span key="n"><a href={ledger.explorer + "/nft/" + n.nftId} target="_blank" rel="noreferrer" style={linkStyle}>{n.nftId.slice(0, 8) + "…" + n.nftId.slice(-6)}</a>
-    {" · for " + usd(n.units) + (amountNow != null && Number(amountNow) !== n.units ? " (being re-issued)" : "") + " · " + where}
-    {n.anchor && n.mintTx && <>{" · "}<a href={ledger.explorer + "/transactions/" + n.mintTx} target="_blank" rel="noreferrer" style={linkStyle}>document fingerprints on the ledger</a></>}</span>];
+// The ledgers' names, as the apps show them.
+const ledgerName = (info, l) => (info?.ledgers?.[l]?.name || "XRP Ledger") + (info?.ledgers?.[l]?.network === "mainnet" ? "" : " testnet");
+const short = (v) => (v && v.length > 16 ? v.slice(0, 8) + "…" + v.slice(-6) : v || "");
+const nftText = (n) => (n.ledger === "stellar" ? n.code : short(n.nftId));
+
+// A record's or bond's NFTs (a bond has one on each ledger), as the verify page shows them.
+function nftRows(nfts, ledger, ref, amountNow) {
+  if (!ledger) return [];
+  return (nfts || []).filter((x) => x.ref === ref && x.nftId).map((n) => {
+    const where = n.heldByRegistry ? (n.offerTo ? "held by the registry, offered to the assignee's wallet" : "held by the registry")
+      : "held by " + short(n.owner);
+    return [(n.ledger === "stellar" ? "Stellar token" : "XRP Ledger NFT") + (ledger.ledgers?.[n.ledger || "xrpl"]?.network === "mainnet" ? "" : " (testnet)"),
+      <span key={n.ledger}><a href={n.url} target="_blank" rel="noreferrer" style={linkStyle}>{nftText(n)}</a>
+      {" · for " + usd(n.units) + (amountNow != null && Number(amountNow) !== n.units ? " (being re-issued)" : "") + " · " + where}
+      {n.anchor && n.txUrl && <>{" · "}<a href={n.txUrl} target="_blank" rel="noreferrer" style={linkStyle}>document fingerprints on the ledger</a></>}</span>];
+  });
 }
 
-/* ---------------- the assignee's NFT on the XRP Ledger ---------------- */
+/* ---------------- the assignee's NFT, on the ledger chosen for it ---------------- */
+
+const WALLET_SAY = { xrpl: { label: "XRP wallet", ph: "r…" }, stellar: { label: "Stellar wallet", ph: "G…" } };
 
 function HolderNft({ rec, nfts, ledger, token, flash }) {
-  const n = (nfts || []).find((x) => x.ref === rec.id);
+  const mine = (nfts || []).filter((x) => x.ref === rec.id && x.nftId);
+  const n = mine[0];
   const [wallet, setWallet] = useState("");
+  const [choice, setChoice] = useState("");
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [xaman, setXaman] = useState(null);
   if (!ledger) return null;
-  const net = ledger.network === "mainnet" ? "XRP Ledger" : "XRP Ledger testnet";
+  const on = Object.keys(ledger.ledgers || { xrpl: 1 });
+  const at = n?.ledger || ledger.default || "xrpl";
+  const pick = choice || at;
   const inEffect = !["Issued", "AwaitingCredential", "CredentialRequested", "Redeemed", "Superseded", "Cancelled", "Rejected"].includes(rec.status);
-  const forYou = n?.offerId && n.owner === ledger.minter;
-  const yours = n?.nftId && n.owner && n.owner !== ledger.minter;
-  const save = async (w) => {
+  const forYou = n?.offerId && n.heldByRegistry;
+  const yours = n?.nftId && !n.heldByRegistry;
+  const save = async (w, l) => {
     setBusy(true);
-    try { await api.holderNftWallet(token, w); setEditing(false); flash(w ? "Saved. The NFT is offered to that wallet within a minute or two." : "Removed. The registry holds the NFT for you."); }
-    catch (e) { flash(e.message); } finally { setBusy(false); }
+    try {
+      await api.holderNftWallet(token, w, l);
+      setEditing(false); setChoice("");
+      flash(l !== at ? "Saved. Your NFT moves to " + ledgerName(ledger, l) + " within a minute or two."
+        : w ? "Saved. The NFT is offered to that wallet within a minute or two." : "Removed. The registry holds the NFT for you.");
+    } catch (e) { flash(e.message); } finally { setBusy(false); }
   };
   const accept = async () => {
     setBusy(true);
@@ -447,18 +463,18 @@ function HolderNft({ rec, nfts, ledger, token, flash }) {
   };
   return (
     <div className="mt-6" data-testid="holder-nft">
-      <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 6 }}>Your NFT on the {net}</div>
+      <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 6 }}>Your NFT on {at === "xrpl" ? "the " : ""}{ledgerName(ledger, at)}</div>
       <p style={{ fontSize: 13, color: T.inkSoft, lineHeight: 1.6, marginBottom: 10 }}>
         Public proof of this assignment. It's optional and gives no rights of its own: your assignment is the record on the register.
       </p>
       <Rows data={[
-        ["NFT", n?.nftId ? <a href={ledger.explorer + "/nft/" + n.nftId} target="_blank" rel="noreferrer" style={linkStyle}>{n.nftId.slice(0, 8) + "…" + n.nftId.slice(-6)}</a>
+        ["NFT", n?.nftId ? <a href={n.url} target="_blank" rel="noreferrer" style={linkStyle}>{nftText(n)}</a>
           : inEffect ? "Being issued" : "Issued once your assignment takes effect"],
         n?.nftId && ["For", usd(n.units)],
-        n?.nftId && ["Where it is", yours ? "In wallet " + n.owner.slice(0, 6) + "…" + n.owner.slice(-4)
-          : forYou ? "Offered to your wallet " + n.offerTo.slice(0, 6) + "…" + n.offerTo.slice(-4) + ", waiting for you to accept" : "Held for you by the registry"],
+        n?.nftId && ["Where it is", yours ? "In wallet " + short(n.owner) + (n.locked ? " (it stays there: only the registry moves it)" : "")
+          : forYou ? "Offered to your wallet " + short(n.offerTo) + ", waiting for you to accept" : "Held for you by the registry"],
       ]} />
-      {forYou && (
+      {forYou && n.ledger === "xrpl" && (
         <div className="mt-3">
           {ledger.xaman !== false && <Button disabled={busy} onClick={accept}>{busy ? "Opening Xaman…" : "Accept it with Xaman"}</Button>}
           {xaman && (
@@ -472,20 +488,42 @@ function HolderNft({ rec, nfts, ledger, token, flash }) {
           </div>
         </div>
       )}
+      {forYou && n.ledger === "stellar" && (
+        <div className="mt-3" style={{ fontSize: 13, color: T.ink, lineHeight: 1.6, wordBreak: "break-all" }}>
+          It's waiting in your Stellar wallet as a claimable balance: open the wallet (LOBSTR, for one, lists it under pending payments) and claim it.
+          The wallet adds the token {n.code} as it claims it.
+          <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 6 }}>Claimable balance <span style={{ color: T.ink }}>{n.offerId}</span></div>
+        </div>
+      )}
       <div className="mt-3">
         {!editing ? (
           <button style={{ fontSize: 13, color: T.inkSoft, background: "none", border: "none", textDecoration: "underline", textUnderlineOffset: 2, cursor: "pointer", padding: 0 }}
-            onClick={() => { setWallet(n?.offerTo || (yours ? n.owner : "")); setEditing(true); }}>
-            {forYou || yours ? "Use a different XRP wallet" : "Receive it in your own XRP wallet"}</button>
+            onClick={() => { setWallet(n?.offerTo || (yours ? n.owner : "")); setChoice(at); setEditing(true); }}>
+            {forYou || yours ? "Use a different wallet" : "Receive it in your own wallet"}</button>
         ) : (
           <div>
-            <Field label="Your XRP wallet address" value={wallet} onChange={setWallet} placeholder="r…" mono />
+            {on.length > 1 && (
+              <div className="mb-3">
+                <div style={{ fontSize: 13, color: T.ink, marginBottom: 4 }}>Ledger</div>
+                <div className="flex gap-4 flex-wrap">
+                  {on.map((l) => (
+                    <label key={l} className="flex items-center gap-2" style={{ fontSize: 14, color: T.ink, cursor: "pointer" }}>
+                      <input type="radio" name="nft-ledger" checked={pick === l} onChange={() => { setChoice(l); if (l !== at) setWallet(""); }} />
+                      {ledgerName(ledger, l)}
+                    </label>
+                  ))}
+                </div>
+                {pick !== at && <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 4 }}>Your NFT on {ledgerName(ledger, at)} is burned and a new one is issued on {ledgerName(ledger, pick)}.</div>}
+              </div>
+            )}
+            <Field label={"Your " + (WALLET_SAY[pick] || WALLET_SAY.xrpl).label + " address" + (pick !== at ? " (optional)" : "")} value={wallet} onChange={setWallet}
+              placeholder={(WALLET_SAY[pick] || WALLET_SAY.xrpl).ph} mono />
             <div className="flex gap-3">
-              <Button disabled={busy || !wallet.trim()} onClick={() => save(wallet.trim())}>{busy ? "Saving…" : "Save wallet"}</Button>
-              <Button variant="quiet" onClick={() => setEditing(false)}>Cancel</Button>
+              <Button disabled={busy || (!wallet.trim() && pick === at)} onClick={() => save(wallet.trim(), pick)}>{busy ? "Saving…" : "Save"}</Button>
+              <Button variant="quiet" onClick={() => { setEditing(false); setChoice(""); }}>Cancel</Button>
             </div>
-            {(forYou || yours) && <div className="mt-2"><button style={{ fontSize: 13, color: T.inkSoft, background: "none", border: "none", textDecoration: "underline", cursor: "pointer", padding: 0 }}
-              onClick={() => save("")}>Let the registry hold it instead</button></div>}
+            {(forYou || yours) && pick === at && <div className="mt-2"><button style={{ fontSize: 13, color: T.inkSoft, background: "none", border: "none", textDecoration: "underline", cursor: "pointer", padding: 0 }}
+              onClick={() => save("", at)}>Let the registry hold it instead</button></div>}
           </div>
         )}
       </div>
@@ -583,7 +621,7 @@ function VerifyRegister({ reg, bonds = [], events = [], issuerOf, nfts = [], nft
               + (r.receiptMatches === true ? " · its tracking number matches the recorded mailing ✓" : r.receiptMatches === false ? " · its tracking number differs from the recorded mailing" : "") : "Not recorded"],
             r.noResponseAsOf && ["Response", "Offered; no authenticated response within the response period (recorded " + r.noResponseAsOf + ")"],
             ["Signed instrument fingerprint", shortHash(r.docHash)],
-            nftRow(nfts, nftLedger, r.id, r.units),
+            ...nftRows(nfts, nftLedger, r.id, r.units),
           ]} />
         </div>
       )}
@@ -600,7 +638,7 @@ function VerifyRegister({ reg, bonds = [], events = [], issuerOf, nfts = [], nft
             ["Left to assign", usd(b.unassigned)],
             ["Adds up to the total", b.reconciled ? "Yes ✓" : "No"],
             !r && ["Bond instrument fingerprint", shortHash(b.instrumentHash)],
-            !r && nftRow(nfts, nftLedger, b.id),
+            ...(r ? [] : nftRows(nfts, nftLedger, b.id)),
           ]} />
         </div>
       )}
@@ -628,7 +666,7 @@ function VerifyRegister({ reg, bonds = [], events = [], issuerOf, nfts = [], nft
             {hist.map((e, i) => (
               <div key={e.eid || i} className="flex justify-between gap-3 px-3 py-2"
                 style={{ background: i % 2 ? T.band : T.white, borderTop: i ? "1px solid " + T.rule : "none", fontSize: 14 }}>
-                <span style={{ color: T.ink }}>{sayEvent(e.ev)}</span>
+                <span style={{ color: T.ink }}>{sayEvent(e.ev, e.ref)}</span>
                 <span style={{ color: T.inkSoft, fontSize: 13, whiteSpace: "nowrap" }}>{e.t}</span>
               </div>
             ))}
