@@ -40,6 +40,115 @@ export function TextLink({ children, onClick }) {
   );
 }
 
+/* ---------------- Xaman ---------------- */
+
+/**
+ * A Xaman request: a button that starts it, then the QR code to scan (or a link that opens Xaman
+ * on this phone), checking every two seconds until it's approved, declined or expired.
+ */
+function XamanRequest({ purpose, label, onDone }) {
+  const [request, setRequest] = useState(null);
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!request) return;
+    let stopped = false, timer;
+    const tick = async () => {
+      if (stopped) return;
+      let r;
+      try { r = await api.xamanCheck(request.id); } catch { r = { state: "pending" }; }
+      if (stopped) return;
+      if (r.state === "pending") { timer = setTimeout(tick, 2000); return; }
+      if (r.state === "failed") { setRequest(null); setErr(r.error); return; }
+      setBusy(true);
+      let finished = false;
+      try { await api.xamanFinish(request.id); finished = true; } catch (e) { setErr(e.message); }
+      setBusy(false);
+      setRequest(null);
+      if (finished) await onDone();
+    };
+    timer = setTimeout(tick, 2000);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [request, onDone]);
+
+  async function start() {
+    setErr(""); setBusy(true);
+    try { setRequest(await api.xamanStart(purpose)); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  }
+
+  return (
+    <div data-testid={"xaman-" + purpose}>
+      {request ? (
+        <div className="flex flex-col items-center gap-3 p-4 text-center" style={{ border: "1px solid " + T.rule, borderRadius: 2, background: T.white }}>
+          <img src={request.qr} alt="QR code to scan with Xaman" width={180} height={180} />
+          <p style={{ fontSize: 14, color: T.inkSoft, lineHeight: 1.55, margin: 0 }}>
+            Scan with the Xaman app, then approve. On this phone? <a href={request.link} target="_blank" rel="noopener" style={{ color: T.ink }}>Open in Xaman</a>.
+          </p>
+          <p role="status" style={{ fontSize: 13, color: T.inkSoft, margin: 0 }}>{busy ? "Approved. Finishing…" : "Waiting for your approval in Xaman…"}</p>
+          <TextLink onClick={() => setRequest(null)}>Cancel</TextLink>
+        </div>
+      ) : (
+        <Button variant="quiet" disabled={busy} onClick={start}>
+          <span className="inline-flex items-center gap-2">
+            <img src="/xaman.png" alt="" width={20} height={20} style={{ borderRadius: 4 }} />
+            {busy ? "Opening Xaman…" : label}
+          </span>
+        </Button>
+      )}
+      <ErrorText>{err && <span role="alert">{err}</span>}</ErrorText>
+    </div>
+  );
+}
+
+/** The Xaman tab: the user's connected Xaman accounts, and connecting another. */
+function XamanPanel({ me }) {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState("");
+  const [note, setNote] = useState("");
+  const load = useCallback(() => api.wallets().then(setData).catch((e) => setErr(e.message)), []);
+  useEffect(() => { load(); }, [load]);
+  const connected = useCallback(async () => { setNote("Connected. You can now sign in with Xaman."); await load(); }, [load]);
+
+  async function remove(w) {
+    if (!window.confirm("Disconnect " + w.address + "? It can no longer sign in to this account.")) return;
+    setErr(""); setNote("");
+    try { await api.removeWallet(w.id); await load(); } catch (e) { setErr(e.message); }
+  }
+
+  return (
+    <div data-testid="xaman-panel">
+      <Heading>Sign in with Xaman</Heading>
+      <Lede>
+        Connect your Xaman account to {me.user.email}, and approving a request in the Xaman app signs you in
+        to this console instead of your password. Your password keeps working too.
+      </Lede>
+      {data && data.wallets.length > 0 && (
+        <div className="mb-4" style={{ border: "1px solid " + T.rule, borderRadius: 2 }}>
+          {data.wallets.map((w, i) => (
+            <div key={w.id} data-testid="xaman-wallet" className="flex flex-wrap justify-between items-center gap-3 px-3 py-2"
+              style={{ background: i % 2 ? T.band : T.white, fontSize: 14 }}>
+              <span style={{ minWidth: 0 }}>
+                <span style={{ color: T.ink, fontFamily: "ui-monospace, monospace", wordBreak: "break-all" }}>{w.address}</span>
+                <span style={{ display: "block", fontSize: 12, color: T.inkSoft }}>
+                  Connected {new Date(w.addedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+                  {w.kycApproved ? " · Xaman KYC done" : ""}
+                </span>
+              </span>
+              <TextLink onClick={() => remove(w)}>Disconnect</TextLink>
+            </div>
+          ))}
+        </div>
+      )}
+      {note && <p role="status" style={{ color: T.ink, fontSize: 14, marginBottom: 12 }}>{note}</p>}
+      <ErrorText>{err}</ErrorText>
+      {data && (data.xaman
+        ? <XamanRequest purpose="connect" label={data.wallets.length ? "Connect another Xaman account" : "Connect Xaman"} onDone={connected} />
+        : <Note>Xaman isn't set up on this site yet.</Note>)}
+    </div>
+  );
+}
+
 /* ---------------- signed out ---------------- */
 
 /* ---------- password reset, shared by the issuer and platform consoles ---------- */
@@ -113,7 +222,7 @@ export function NewPassword({ token, onDone }) {
   );
 }
 
-function AuthScreens({ onDone }) {
+function AuthScreens({ onDone, xaman }) {
   const [mode, setMode] = useState(resetToken() ? "reset" : "signin");
   const [f, setF] = useState({ email: "", password: "", name: "", legalName: "", issuerCode: "", inviteCode: "" });
   const [err, setErr] = useState("");
@@ -158,6 +267,12 @@ function AuthScreens({ onDone }) {
           <Field label="Password" value={f.password} onChange={set("password")} type="password" autoComplete="current-password" />
           <ErrorText>{err}</ErrorText>
           <Button disabled={busy} onClick={submit}>{busy ? "Signing in…" : "Sign in"}</Button>
+          {xaman && (
+            <div className="mt-5 pt-4" style={{ borderTop: "1px solid " + T.rule }}>
+              <p style={{ fontSize: 14, color: T.inkSoft, margin: "0 0 10px" }}>Or, if you've connected Xaman to your account:</p>
+              <XamanRequest purpose="sign_in" label="Sign in with Xaman" onDone={onDone} />
+            </div>
+          )}
           <div className="mt-5 space-y-2" style={{ fontSize: 14, color: T.inkSoft }}>
             <div>Forgot your password? <TextLink onClick={() => go("forgot")}>Reset it</TextLink></div>
             <div>New issuer? <TextLink onClick={() => go("signup")}>Create an issuer account</TextLink></div>
@@ -314,7 +429,7 @@ export default function IssuerApp() {
   useEffect(() => { loadMe(); }, [loadMe]);
 
   if (!me) return <Loading error={err} />;
-  if (!me.user || resetToken()) return <AuthScreens onDone={loadMe} />;
+  if (!me.user || resetToken()) return <AuthScreens onDone={loadMe} xaman={me.xaman} />;
 
   const issuer = me.issuers.find((i) => i.id === picked) || me.issuers[0];
   const signOut = async () => { await api.logout().catch(() => {}); setMe(null); loadMe(); };
@@ -359,7 +474,7 @@ export default function IssuerApp() {
     );
   }
 
-  const extraTabs = [["team", "Team", () => <TeamPanel issuer={issuer} />]];
+  const extraTabs = [["team", "Team", () => <TeamPanel issuer={issuer} />], ["xaman", "Xaman", () => <XamanPanel me={me} />]];
 
   return <IssuerConsole key={issuer.id} issuerId={issuer.id} header={header} extraTabs={extraTabs}
     onIssuerStatus={(st) => { if (st !== issuer.status) loadMe(); }} />;

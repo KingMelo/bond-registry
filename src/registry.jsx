@@ -71,6 +71,12 @@ export const api = {
   createIssuer: (legalName, issuerCode) => call("POST", "/api/issuers", { legalName, issuerCode }),
   team: (issuer) => call("GET", "/api/team?issuer=" + encodeURIComponent(issuer)),
   invite: (issuer) => call("POST", "/api/team/invite", { issuer }),
+  // Xaman sign-in (issuer console)
+  xamanStart: (purpose) => call("POST", "/api/auth/xaman/start", { purpose }),
+  xamanCheck: (id) => call("POST", "/api/auth/xaman/check", { id }),
+  xamanFinish: (id) => call("POST", "/api/auth/xaman/finish", { id }),
+  wallets: () => call("GET", "/api/auth/wallets"),
+  removeWallet: (id) => call("POST", "/api/auth/wallets/remove", { id }),
   // platform console
   summary: () => call("GET", "/api/platform/summary"),
   platformIssuers: () => call("GET", "/api/platform/issuers"),

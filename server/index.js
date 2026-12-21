@@ -16,6 +16,7 @@ import * as records from "./records.js";
 import * as canton from "./canton.js";
 import * as holderKeys from "./holder-keys.js";
 import * as extract from "./extract.js";
+import * as xaman from "./xaman.js";
 
 const APP = ["issuer", "platform"].includes(process.env.APP) ? process.env.APP : "holder";
 const PORT = Number(process.env.PORT) || 3000;
@@ -127,6 +128,19 @@ async function migrate() {
       -- The platform owner's own issuers skip both reviews.
       alter table issuers add column if not exists trusted boolean not null default false;
       alter table users add column if not exists platform_role text;
+      -- Xaman accounts an issuer user signs in with, in place of the password. One user per
+      -- address at a time; disconnecting one sets removed_at.
+      create table if not exists user_wallets (
+        id text primary key, user_id text not null references users(id) on delete cascade,
+        address text not null, kyc_approved boolean, added_at timestamptz not null default now(),
+        removed_at timestamptz);
+      create unique index if not exists user_wallets_active_address on user_wallets (address) where removed_at is null;
+      -- Xaman requests: to sign in, or to connect a wallet to the signed-in user. Each is tied to
+      -- the browser that asked (by a cookie) and used once.
+      create table if not exists wallet_requests (
+        id text primary key, xaman_uuid text not null, purpose text not null,
+        user_id text references users(id) on delete cascade, address text, used_at timestamptz,
+        expires_at timestamptz not null, created_at timestamptz not null default now());
       alter table invites add column if not exists kind text not null default 'issuer';
       alter table invites alter column issuer_id drop not null;
       update users set platform_role = 'owner' where is_admin and platform_role is null;
@@ -1314,11 +1328,12 @@ if (APP === "issuer") {
 
   app.get("/api/auth/me", wrap(async (req, res) => {
     const u = await currentUser(req);
-    if (!u) return res.json({ user: null, issuers: [] });
+    if (!u) return res.json({ user: null, issuers: [], xaman: xaman.configured() });
     const iss = await pool.query(
       `select i.id, i.code, i.legal_name, i.status, m.role from memberships m join issuers i on i.id = m.issuer_id
        where m.user_id = $1 order by i.code`, [u.id]);
     res.json({
+      xaman: xaman.configured(),
       user: { id: u.id, email: u.email, name: u.name, platformOwner: u.platform_role === "owner" },
       issuers: iss.rows.map((i) => ({ id: i.id, code: i.code, legalName: i.legal_name, status: i.status, role: i.role })),
     });
@@ -1347,6 +1362,112 @@ if (APP === "issuer") {
       await createIssuer(c, issuer, { id, platform_role: null });
       await startSession(req, res, c, id);
     });
+    res.json({ ok: true });
+  }));
+
+  /* ---- Xaman sign-in ---- */
+
+  // An issuer user connects a Xaman account while signed in; after that, approving a sign-in
+  // request in Xaman signs them in instead of their password. Each request is tied to the browser
+  // that asked for it (by a cookie) and used once.
+  const XCOOKIE = "registrar_xaman";
+  const XAMAN_APPROVE_MINUTES = 5, XAMAN_USE_MINUTES = 10;
+  const xamanCookie = (req) => {
+    const m = (req.headers.cookie || "").split(/;\s*/).find((p) => p.startsWith(XCOOKIE + "="));
+    return m ? decodeURIComponent(m.slice(XCOOKIE.length + 1)) : null;
+  };
+  const setXamanCookie = (req, res, value, maxAge) =>
+    res.append("Set-Cookie", `${XCOOKIE}=${encodeURIComponent(value)}; Path=/api/auth/xaman; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${req.secure ? "; Secure" : ""}`);
+  const xamanFail = (e) => { if (e instanceof xaman.XamanError) throw new Reject(502, e.message); throw e; };
+
+  // This browser's open request and where it stands in Xaman.
+  async function readXamanRequest(req, id) {
+    if (!id || xamanCookie(req) !== id) return { state: "failed", error: "This request has expired. Start again." };
+    const r = (await pool.query("select * from wallet_requests where id = $1 and used_at is null and expires_at > now()", [id])).rows[0];
+    if (!r) return { state: "failed", error: "This request has expired. Start again." };
+    let x;
+    try { x = await xaman.readSignIn(r.xaman_uuid); } catch (e) {
+      if (e instanceof xaman.XamanError) return { state: "failed", error: e.message };
+      throw e;
+    }
+    if (x.state === "pending") return { state: "pending" };
+    if (x.state !== "signed") return { state: "failed", error: x.state === "expired" ? "The request expired in Xaman. Start again." : "The request was declined in Xaman." };
+    if (x.identifier !== r.id) return { state: "failed", error: "Xaman returned a different request. Start again." };
+    return { state: "signed", address: x.account, request: r };
+  }
+  // Uses the request once: whoever gets here first wins.
+  const spendXaman = async (c, id, address) =>
+    (await c.query("update wallet_requests set used_at = now(), address = $2 where id = $1 and used_at is null returning id", [id, address])).rows.length > 0;
+
+  app.post("/api/auth/xaman/start", wrap(async (req, res) => {
+    if (limited("xaman:" + req.ip)) throw new Reject(429, "Too many attempts. Wait a minute and try again.");
+    const purpose = req.body?.purpose === "connect" ? "connect" : "sign_in";
+    const u = purpose === "connect" ? await needUser(req) : null;
+    if (!xaman.configured()) throw new Reject(503, "Xaman isn't set up on this site yet.");
+    const id = newId("xrq");
+    const r = await xaman.createSignIn({
+      identifier: id,
+      instruction: purpose === "connect" ? "Connect this account to your Registrar sign-in." : "Sign in to the Registrar.",
+      returnUrl: PUBLIC_URL + "/",
+      expireMinutes: XAMAN_APPROVE_MINUTES,
+    }).catch(xamanFail);
+    await pool.query("insert into wallet_requests (id, xaman_uuid, purpose, user_id, expires_at) values ($1, $2, $3, $4, now() + $5::interval)",
+      [id, r.uuid, purpose, u?.id ?? null, XAMAN_USE_MINUTES + " minutes"]);
+    setXamanCookie(req, res, id, XAMAN_USE_MINUTES * 60);
+    res.json({ id, link: r.link, qr: r.qrPng });
+  }));
+
+  app.post("/api/auth/xaman/check", wrap(async (req, res) => {
+    const r = await readXamanRequest(req, String(req.body?.id || ""));
+    res.json(r.state === "signed" ? { state: "signed" } : r);
+  }));
+
+  app.post("/api/auth/xaman/finish", wrap(async (req, res) => {
+    const id = String(req.body?.id || "");
+    const r = await readXamanRequest(req, id);
+    if (r.state === "pending") throw new Reject(409, "Approve the request in Xaman first.");
+    if (r.state === "failed") throw new Reject(400, r.error);
+    if (r.request.purpose === "sign_in") {
+      const out = await tx(async (c) => {
+        if (!(await spendXaman(c, id, r.address))) throw new Reject(400, "This request was already used. Start again.");
+        const u = (await c.query(
+          "select u.id from user_wallets w join users u on u.id = w.user_id where w.address = $1 and w.removed_at is null", [r.address])).rows[0];
+        if (!u) return null;
+        await startSession(req, res, c, u.id);
+        return u;
+      });
+      setXamanCookie(req, res, "", 0);
+      if (!out) throw new Reject(403, "This Xaman account isn't connected to a Registrar account. Sign in with your email and password, then connect it in the Xaman tab.");
+      console.log(`[xaman] ${out.id} signed in with ${r.address}`);
+      return res.json({ ok: true });
+    }
+    const u = await needUser(req);
+    if (r.request.user_id !== u.id) throw new Reject(400, "This request has expired. Start again.");
+    const kyc = await xaman.kycApproved(r.address);
+    await tx(async (c) => {
+      const existing = (await c.query("select user_id from user_wallets where address = $1 and removed_at is null for update", [r.address])).rows[0];
+      if (existing && existing.user_id !== u.id) throw new Reject(409, "This Xaman account is already connected to another Registrar account.");
+      if (!(await spendXaman(c, id, r.address))) throw new Reject(400, "This request was already used. Start again.");
+      if (!existing) await c.query("insert into user_wallets (id, user_id, address, kyc_approved) values ($1, $2, $3, $4)",
+        [newId("uwl"), u.id, r.address, kyc]);
+    });
+    setXamanCookie(req, res, "", 0);
+    console.log(`[xaman] ${u.id} connected ${r.address}`);
+    res.json({ ok: true, address: r.address });
+  }));
+
+  app.get("/api/auth/wallets", wrap(async (req, res) => {
+    const u = await needUser(req);
+    const w = await pool.query("select id, address, kyc_approved, added_at from user_wallets where user_id = $1 and removed_at is null order by added_at", [u.id]);
+    res.json({ xaman: xaman.configured(), wallets: w.rows.map((x) => ({ id: x.id, address: x.address, kycApproved: x.kyc_approved, addedAt: x.added_at })) });
+  }));
+
+  app.post("/api/auth/wallets/remove", wrap(async (req, res) => {
+    const u = await needUser(req);
+    const r = await pool.query("update user_wallets set removed_at = now() where id = $1 and user_id = $2 and removed_at is null returning address",
+      [String(req.body?.id || ""), u.id]);
+    if (!r.rows.length) throw new Reject(404, "That wallet isn't connected to your account.");
+    console.log(`[xaman] ${u.id} disconnected ${r.rows[0].address}`);
     res.json({ ok: true });
   }));
 
