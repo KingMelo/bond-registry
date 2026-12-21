@@ -6,8 +6,8 @@ import { useRegistry, api, today, stamp, newEid, generatePasskey, Loading, parse
 
 /* ================================================================
    Bond Interest Registry — issuer console
-   ISSUER actions are multisig; the approvals queue is where signing
-   happens. RELAYER handles holder-initiated transitions elsewhere.
+   Assignees never wait on the issuer: an assignment, or an assign-out,
+   is theirs to act on as soon as it's tendered, within the register's limits.
    ================================================================ */
 
 export const T = {
@@ -291,11 +291,10 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
     useRegistry({ issuer: issuerId, onNotice: (m) => flash(m) });
   const [pickedBond, setActiveBond] = useState(null);
   const activeBond = bonds.some((b) => b.id === pickedBond) ? pickedBond : bonds[0]?.id || null;
-  const [tab, setTab] = useState("queue");
+  const [tab, setTab] = useState("bonds");
   const [sheet, setSheet] = useState(null);
   const [toast, setToast] = useState("");
 
-  const [mail, setMail] = useState("");
   const [reason, setReason] = useState("");
   const [filing, setFiling] = useState("");
   const [filedBy, setFiledBy] = useState("assignor");
@@ -361,20 +360,6 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
     a.origin !== "AssignOut" && !TERMINAL.includes(a.status) && !["AwaitingCredential", "CredentialRequested"].includes(a.status) &&
     (!a.passkeyMail || !a.instrumentMail);
 
-  const queueItems = (a) => {
-    const out = [];
-    if (a.credLocked) out.push(["Credential lockout", "Assignee failed 5 passkey attempts. Verify identity before clearing."]);
-    if (a.status === "CredentialRequested") out.push(a.filingRef
-      ? ["Credential request", "Verify the requester is the named assignee, then mail the passkey."]
-      : ["Credential request · UCC-3 pending", "Waiting on the assignor's UCC-3. Verify the requester meanwhile; after 30 days you may file it yourself."]);
-    if (a.replacement && !a.replacement.withdrawnOn && a.replacementAnswer === "declined")
-      out.push(["Replacement declined", a.party + " declined replacing it with " + a.replacement.newId + ". Withdraw it or propose again."]);
-    if (mailingMissing(a)) out.push(["Mailing not recorded", "Record the certified mailing's tracking number."]);
-    return out;
-  };
-
-  const queue = reg.flatMap((a) => queueItems(a).map(([kind, why]) => ({ a, kind, why })));
-
   const liveUnits = (bid) =>
     reg.filter((a) => a.bond === bid && !TERMINAL.includes(a.status))
       .reduce((s, a) => s + a.units, 0);
@@ -395,7 +380,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
   const patch = (id, fields) => setReg((r) => r.map((a) => (a.id === id ? { ...a, ...fields } : a)));
 
   const clearForms = () => {
-    setMail(""); setReason(""); setFiling(""); setFiledBy("assignor"); setDocRef("");
+    setReason(""); setFiling(""); setFiledBy("assignor"); setDocRef("");
     setIMail(""); setRpParty(""); setRpContact(""); setRpAddress(""); setRpDoc(null); setRpInstr(null);
   };
   const done = (m) => { clearForms(); setSheet(null); flash(m); };
@@ -412,48 +397,6 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
     return passkey;
   }
   const showPasskey = (id, passkey, why, rec) => setSheet({ k: "passkey", id, passkey, why, rec });
-
-  async function issueCredential(a) {
-    if (!mail.trim() || !a.filingRef) return;
-    // The code was made when the assignor's device signed the assign-out, sealed for the issuer.
-    // Older assign-outs have none, so one is made now.
-    // The assignor normally received the code at assign-out and delivered it with the instrument;
-    // then activation only records that mailing. If they never opened it, the issuer opens it now;
-    // assign-outs from before codes were made at assign-out get one made here.
-    let passkey = null;
-    try {
-      if (a.accessCode === "sealed") passkey = (await api.revealAccessCode(issuerId, a.id)).code;
-      else if (a.accessCode !== "assignor") passkey = await newPasskey(a.id);
-    } catch (e) { return flash(e.message); }
-    const deliveryRef = "pending"; // the server sets the real hash from the mailing numbers
-    patch(a.id, { status: "Issued", passkeyMail: mail.trim(), deliveryRef });
-    emit(a.bond, a.id, "CredentialIssued", "ISSUER", deliveryRef);
-    emit(a.bond, a.id, "DeliveryRecorded", "ISSUER", deliveryRef);
-    done("Credential issued and mailing recorded.");
-    if (passkey) showPasskey(a.id, passkey, "Credential issued to " + a.party + ".");
-  }
-
-  function rejectCredentialRequest(a) {
-    if (!reason.trim()) return;
-    patch(a.id, { status: "AwaitingCredential", requestedParty: null, requestedBy: null,
-      requestedContact: null, requestedOn: null });
-    emit(a.bond, a.id, "CredentialRequestRejected", "ISSUER", "—");
-    done("Request rejected. The assignment is back to awaiting a credential.");
-  }
-
-  // Issuer-side cancellation of a disputed or timed-out child.
-  function cancelChild(a) {
-    const parent = reg.find((x) => x.id === a.parent);
-    if (!reason.trim() || !parent || parent.status === "PendingRedemption") return;
-    setReg((r) => r.map((x) => {
-      if (x.id === a.id) return { ...x, status: "Cancelled", cancelReason: reason.trim() };
-      if (x.id === parent.id) return { ...x, units: x.units + a.units };
-      return x;
-    }));
-    emit(a.bond, a.id, "AssignOutCancelled", "ISSUER", "—");
-    done("Cancelled. " + usd(a.units) + " returned to " + parent.id + ".");
-  }
-
 
   // Clearing a lockout touches the credential store only.
   // An assignee's passkey can't be reset by anyone: control of the record is theirs alone.
@@ -660,7 +603,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
 
   if (!ready) return <Loading error={error} />;
 
-  const tabs = [["queue", "Approvals"], ["bonds", "Bonds"], ["records", "Records"], ["log", "Log"],
+  const tabs = [["bonds", "Bonds"], ["records", "Records"], ["log", "Log"],
     ...extraTabs.map(([k, l]) => [k, l])];
   const extra = extraTabs.find(([k]) => k === tab);
   const needsBond = ["issue", "records", "log"].includes(tab) && !bond;
@@ -721,46 +664,9 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
               style={{ fontFamily: sans, fontSize: 14, color: tab === k ? T.ink : T.inkSoft, padding: "0 0 8px",
                 borderBottom: "2px solid " + (tab === k ? T.ink : "transparent"), background: "none", cursor: "pointer" }}>
               {l}
-              {k === "queue" && queue.length > 0 && <span style={{ color: T.red }}> · {queue.length}</span>}
             </button>
           ))}
         </div>
-
-        {/* ============ approvals queue ============ */}
-        {tab === "queue" && (
-          <div>
-            <h1 style={{ fontFamily: serif, fontSize: 25, color: T.ink, lineHeight: 1.25 }}>Awaiting your signature</h1>
-            <p style={{ color: T.inkSoft, fontSize: 14, lineHeight: 1.6, margin: "8px 0 18px", maxWidth: "62ch" }}>
-              Across every bond. Only you can activate an assignee, unlock a record, or end an interest.
-            </p>
-
-            {queue.length === 0 && (
-              <div className="px-3 py-5 text-center" style={{ border: "1px solid " + T.rule, borderRadius: 2,
-                fontSize: 14, color: T.inkSoft }}>
-                Nothing waiting.
-              </div>
-            )}
-
-            {queue.map(({ a, kind, why }) => {
-              return (
-                <button key={a.id + kind} onClick={() => setSheet({ k: "item", a })}
-                  className="w-full text-left px-3 py-3 mb-2"
-                  style={{ background: T.white, border: "1px solid " + T.red, borderRadius: 2, cursor: "pointer" }}>
-                  <div className="flex justify-between items-baseline gap-3">
-                    <span style={{ fontSize: 14, color: T.ink, fontWeight: 500 }}>{kind}</span>
-                    <span style={{ fontSize: 14, color: T.ink, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
-                      {usd(a.units)}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 4, lineHeight: 1.5 }}>{why}</div>
-                  <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 6, fontVariantNumeric: "tabular-nums" }}>
-                    {a.id} · {a.party}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        )}
 
         {needsBond && (
           <div className="px-3 py-5 text-center" style={{ border: "1px solid " + T.rule, borderRadius: 2,
@@ -1269,13 +1175,13 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
             {a.credLocked && (
               <div className="mt-4">
                 <Note kind="warn">
-                  Credential locked after 5 failed passkey attempts. Verify the assignee's identity
-                  before clearing it — a lockout can be a assignee who mistyped, or someone guessing.
-                  Clearing is recorded in the register only.
+                  The transfer code is locked after 5 wrong tries. It opens again by itself within
+                  an hour, so the assignee doesn't need you. If you've heard from them and it's
+                  them, you can clear it sooner.
                 </Note>
                 <div className="mt-3">
                   <Button variant="quiet" danger onClick={() => unlockCredential(a)}>
-                    Clear lockout — identity verified
+                    Clear it now
                   </Button>
                 </div>
               </div>
@@ -1311,72 +1217,6 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
               </div>
             )}
 
-
-            {a.status === "CredentialRequested" && (
-              <div className="mt-5">
-                <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 8 }}>Credential request</div>
-                <Rows data={[
-                  ["Assignee named by requester", a.requestedParty || "—"],
-                  ["Requested by", a.requestedBy || "—"],
-                  ["Contact given", a.requestedContact || "—"],
-                  ["Requested on", a.requestedOn || "—"],
-                  ["Named assignee", a.party + " · " + a.contact],
-                ]} />
-                <div className="mt-3">
-                  <Note kind="caution">
-                    Check the requester against the named assignee — ID, contact match, and a call —
-                    before issuing. {a.assignor} never sees this passkey, which is what keeps the
-                    transferred portion out of their control.
-                  </Note>
-                </div>
-                {!a.filingRef && (
-                  <div className="mt-3">
-                    <Note kind="warn">
-                      The child's UCC-3 is not recorded yet. {a.assignor} files it; record the
-                      acknowledgment below. If they haven't filed within 30 days of the request,
-                      you may file it yourself. No credential is issued until it is recorded.
-                    </Note>
-                  </div>
-                )}
-                <div className="mt-4">
-                  <Field label={a.accessCode === "assignor" ? "Tracking number of the assignor's mailing (instrument and access code)" : "Certified mail number for the access code"}
-                    value={mail} onChange={setMail} placeholder="9407 1000 0000 0000 0000 00" mono
-                    hint={a.accessCode === "assignor" ? a.assignor + " received this assignee's access code at assign-out and mailed it with the instrument. Ask them for the tracking number." : undefined} />
-                  <Button disabled={!mail.trim() || !a.filingRef} onClick={() => issueCredential(a)}>
-                    Issue credential
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            {isChild && ["AwaitingCredential", "CredentialRequested"].includes(a.status) && (
-              <div className="mt-5">
-                <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 8 }}>
-                  {a.status === "CredentialRequested" ? "Reject or cancel" : "Cancel"}
-                </div>
-                <Field label="Reason" value={reason} onChange={setReason}
-                  placeholder={a.status === "CredentialRequested" ? "Requester doesn't match the named assignee" : "Unclaimed after 30 days plus notice"}
-                  hint="A hash of the signed reason memo is kept with the event." />
-                <div className="space-y-3">
-                  {a.status === "CredentialRequested" && (
-                    <Button variant="quiet" disabled={!reason.trim()} onClick={() => rejectCredentialRequest(a)}>
-                      Reject request — back to awaiting credential
-                    </Button>
-                  )}
-                  <Button variant="quiet" danger
-                    disabled={!reason.trim() || !parent || parent.status === "PendingRedemption"}
-                    onClick={() => cancelChild(a)}>
-                    Cancel transfer — return {usd(a.units)} to {a.assignor}
-                  </Button>
-                </div>
-                <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 6, lineHeight: 1.5 }}>
-                  {a.status === "CredentialRequested"
-                    ? "The assignee has come forward, so only you can cancel. Hear both sides first."
-                    : "For a dispute or a timeout. The assignor can also cancel this themselves until the assignee requests access."}
-                  {" "}Cancelling never changes the parent's status.
-                </div>
-              </div>
-            )}
 
             {a.status === "Accepted" && (
               <div className="mt-5">

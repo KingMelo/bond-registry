@@ -33,6 +33,9 @@ const mono = "'IBM Plex Mono', ui-monospace, monospace";
 const usd = dollars;
 
 const MAX_ATTEMPTS = 5;
+// A locked transfer code opens again by itself; nobody has to clear it.
+const lockedSay = (wait) => "This transfer code is locked after " + MAX_ATTEMPTS + " wrong tries. It opens again by itself in "
+  + (wait > 1 ? "about " + wait + " minutes" : "a minute") + "; check the code in your mailing and try then.";
 const REJECTION_MIN = 255; // characters: a rejection explains itself
 
 // Children created by assignOut that are neither Accepted nor Cancelled.
@@ -846,7 +849,7 @@ export default function HolderPortal() {
       try { const u = new URL(window.location.href); u.searchParams.set("id", id); window.history.replaceState(null, "", u); } catch { /* fine without it */ }
       return setQStep(r);
     }
-    if (r.mode === "locked") return setQErr("This transfer code is locked after " + MAX_ATTEMPTS + " failed attempts. The issuer must verify your identity before it can be unlocked.");
+    if (r.mode === "locked") return setQErr(lockedSay(r.wait));
     if (r.mode === "closed") return setQErr("This record is " + (LABEL[r.status] || r.status).toLowerCase() + " and can no longer be acted on.");
     setQErr(r.error || "That assignment can't be opened.");
   }
@@ -873,7 +876,7 @@ export default function HolderPortal() {
     if (!res.ok) {
       if (res.code === "locked") {
         await reload().catch(() => {});
-        setQErr("This transfer code is locked after " + MAX_ATTEMPTS + " failed attempts. The issuer must verify your identity before it can be unlocked.");
+        setQErr(lockedSay(res.wait));
       } else if (res.code === "mismatch") {
         setQErr("That transfer code doesn't match. " + res.left + (res.left === 1 ? " attempt" : " attempts") + " remaining before it locks.");
       } else {
@@ -1541,12 +1544,6 @@ export default function HolderPortal() {
                     <Button variant="quiet" danger onClick={() => cancelAssignOut(c)}>
                       Cancel — return {usd(c.units)}
                     </Button>
-                  </div>
-                )}
-                {c.status === "CredentialRequested" && (
-                  <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 8, lineHeight: 1.5 }}>
-                    {c.party} has requested access. Only the issuer can cancel this transfer now,
-                    after hearing from both sides.
                   </div>
                 )}
                 {c.status === "Issued" && c.deviceKey?.fingerprint && (

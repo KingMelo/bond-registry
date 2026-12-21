@@ -24,6 +24,8 @@ const APP = ["issuer", "platform"].includes(process.env.APP) ? process.env.APP :
 const PORT = Number(process.env.PORT) || 3000;
 const PEPPER = process.env.PASSKEY_PEPPER || "";
 const MAX_ATTEMPTS = 5;
+// A transfer code locked by wrong tries opens again by itself after this long; nobody has to clear it.
+const LOCK_MINUTES = 60;
 const SESSION_DAYS = 7;
 // Password reset: a link by email, good for one hour and one use. Mail goes out through Resend.
 const RESET_MINUTES = 60;
@@ -200,6 +202,26 @@ async function migrate() {
         await c.query("update meta set version = version + 1 where k = 'v'");
         console.log(`Cleared prior instruments on ${cleared.rowCount} bonds`);
       }
+    }
+    // No assignee waits on the issuer: a record still held for the issuer to verify its assignee
+    // (from the old credential-request flow) is opened to them now, with a transfer code if it
+    // has none, sealed for whoever mails it. Runs on every start; finds nothing once done.
+    const waiting = (await c.query(`select id, bond, data from assignments
+      where data->>'status' in ('AwaitingCredential', 'CredentialRequested')`)).rows;
+    for (const r of waiting) {
+      if (!(await c.query("select 1 from credentials where id = $1", [r.id])).rows.length) {
+        const code = genAccessCode();
+        await setPasskey(c, r.id, code);
+        await c.query("insert into sealed_codes (id, sealed) values ($1, $2) on conflict (id) do update set sealed = excluded.sealed, revealed_at = null, revealed_by = null", [r.id, seal(code)]);
+      }
+      await c.query(`update assignments set rev = rev + 1, data = (data - 'requestedParty' - 'requestedBy' - 'requestedContact' - 'requestedOn')
+        || '{"status": "Issued"}'::jsonb where id = $1`, [r.id]);
+      await c.query("insert into events (eid, bond, assignment, data) values ($1, $2, $3, $4)", [crypto.randomUUID(), r.bond, r.id,
+        { bond: r.bond, id: r.id, t: stampNow(), ev: "OpenedToAssignee", actor: "REGISTRY", ref: "no issuer approval needed" }]);
+    }
+    if (waiting.length) {
+      await c.query("update meta set version = version + 1 where k = 'v'");
+      console.log(`Opened ${waiting.length} records that were waiting on the issuer`);
     }
     const n = (await c.query(`select (select count(*) from issuers)::int as issuers, (select count(*) from bonds)::int as bonds,
       (select count(*) from assignments)::int as records, (select count(*) from users)::int as users`)).rows[0];
@@ -424,7 +446,7 @@ async function readState(bondFilter, params) {
   const [bonds, regs, creds, events] = await Promise.all([
     pool.query(`select data, issuer_id, review, review_note, rev from bonds b where ${bondFilter} order by id`, params),
     pool.query(`select a.data, a.rev from assignments a join bonds b on b.id = a.bond where ${bondFilter} order by a.created_at, a.id`, params),
-    pool.query(`select k.id, k.locked from credentials k join assignments a on a.id = k.id join bonds b on b.id = a.bond where ${bondFilter}`, params),
+    pool.query(`select k.id, k.locked and k.updated_at > now() - interval '${LOCK_MINUTES} minutes' as locked from credentials k join assignments a on a.id = k.id join bonds b on b.id = a.bond where ${bondFilter}`, params),
     pool.query(`select e.eid, e.data from events e join bonds b on b.id = e.bond where ${bondFilter} order by e.seq desc`, params),
   ]);
   const cred = new Map(creds.rows.map((r) => [r.id, r]));
@@ -961,9 +983,10 @@ if (APP === "holder") {
       return res.json({ mode: "passkey", id, credId: key.credId, since: key.since, fingerprint: holderKeys.fingerprint(key.x),
         challenge, exp, ticket: ticketFor(id, challenge, exp), rpId: site(req).rpId });
     }
-    const cred = (await pool.query("select locked from credentials where id = $1", [id])).rows[0];
+    const cred = (await pool.query(`select locked and updated_at > now() - make_interval(mins => $2) as locked,
+      ceil(extract(epoch from (updated_at + make_interval(mins => $2) - now())) / 60)::int as wait from credentials where id = $1`, [id, LOCK_MINUTES])).rows[0];
     if (!cred) return res.json({ mode: "none", error: "No transfer code has been issued for this assignment yet." });
-    return res.json({ mode: cred.locked ? "locked" : "code", id });
+    return res.json({ mode: cred.locked ? "locked" : "code", id, ...(cred.locked ? { wait: cred.wait } : {}) });
   }));
 
   app.post("/api/holder/signin-passkey", wrap(async (req, res) => {
@@ -980,15 +1003,17 @@ if (APP === "holder") {
     if (limited("signin:" + req.ip)) return res.status(429).json({ ok: false, code: "rate", error: "Too many attempts. Wait a minute and try again." });
     const { id, passkey } = req.body || {};
     const out = await tx(async (c) => {
-      const cred = (await c.query("select * from credentials where id = $1 for update", [id])).rows[0];
+      const cred = (await c.query(`select *, updated_at > now() - make_interval(mins => $2) as recent,
+        ceil(extract(epoch from (updated_at + make_interval(mins => $2) - now())) / 60)::int as wait
+        from credentials where id = $1 for update`, [id, LOCK_MINUTES])).rows[0];
       if (!cred) return { ok: false, code: "nokey" };
-      if (cred.locked) return { ok: false, code: "locked" };
+      if (cred.locked && cred.recent) return { ok: false, code: "locked", wait: cred.wait };
+      // The lock has run out: a fresh set of tries.
+      if (cred.locked) { cred.locked = false; cred.attempts = 0; await c.query("update credentials set attempts = 0, locked = false where id = $1", [id]); }
       if (sameHex(hashKey(passkey, cred.salt), cred.hash)) {
         if (cred.attempts > 0) await c.query("update credentials set attempts = 0 where id = $1", [id]);
         const data = await subjectOf(c, id);
         if (isLender(id) && !data) return { ok: false, code: "nokey", error: "There's no pledge of " + baseOf(id) + " to claim." };
-        if (["AwaitingCredential", "CredentialRequested"].includes(data?.status))
-          return { ok: false, code: "inactive", error: "This assignment isn't active yet. The issuer activates it after verifying you." };
         if (activeKey(data)) return { ok: false, code: "passkey", error: "This assignment is secured with a passkey. Sign in with it." };
         const key = activeKey(data);
         return { ok: true, token: signToken(id), rpId: site(req).rpId, device: key ? { credId: key.credId, fingerprint: holderKeys.fingerprint(key.x) } : null,
@@ -998,8 +1023,8 @@ if (APP === "holder") {
       }
       const attempts = cred.attempts + 1, locked = attempts >= MAX_ATTEMPTS;
       await c.query("update credentials set attempts = $2, locked = $3, updated_at = now() where id = $1", [id, attempts, locked]);
-      if (locked) await bump(c); // the issuer's queue needs to see the lockout
-      return { ok: false, code: locked ? "locked" : "mismatch", left: MAX_ATTEMPTS - attempts };
+      if (locked) await bump(c); // the issuer's console shows the lockout
+      return { ok: false, code: locked ? "locked" : "mismatch", left: MAX_ATTEMPTS - attempts, ...(locked ? { wait: LOCK_MINUTES } : {}) };
     });
     res.json(out);
   }));

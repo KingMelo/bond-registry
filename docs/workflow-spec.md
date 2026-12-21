@@ -31,7 +31,7 @@ Principles:
 | 3 | The holder may cancel an assign-out alone only while the child is AwaitingCredential. Once the assignee requests access, only the issuer may cancel, as a dispute. After Issued, no one may cancel. |
 | 4 | Redeemed units are retired permanently in `redeemedUnits` and can never be issued again. |
 | 5 | Requester name, position and contact are kept in the register. A hash of the request goes in the `CredentialRequested` event. |
-| 6 | The issuer can record instrument and passkey mailings on any live record. Missing mailings appear in the approvals queue. |
+| 6 | The issuer can record instrument and passkey mailings on any live record. Missing mailings are flagged on the record. |
 | 7 | Holders request an unlock or a new passkey in the app. The request is off-chain only; only the issuer's action is written on-chain. |
 | 8 | New issuer function `rejectCredentialRequest` returns a child from CredentialRequested to AwaitingCredential. |
 | 9 | New issuer function `replaceAssignment` supersedes a record and creates a replacement with the same units, backed by a supporting document. |
@@ -198,7 +198,7 @@ Fully random: 16 characters from a CSPRNG, base32 without ambiguous characters (
 
 - Hash with Argon2id and a per-record salt; keep a server-side pepper in the KMS.
 - Compare in constant time. Never log the passkey or echo it back.
-- Lock the credential after 5 failed attempts; clearing the lockout requires issuer identity verification. This is off-chain only.
+- Lock the transfer code for an hour after 5 failed attempts; it opens again by itself (the issuer may clear it sooner). This is off-chain only.
 - Rate-limit attempts per assignment ID and per IP.
 
 ### Delivery
@@ -361,7 +361,7 @@ No single failure lets anyone redeem or move an interest without issuer approval
 | Platform writes a change with no paperwork | Every write needs a document hash; daily reconciliation flags any hash with no document in the register |
 | Stranger requests a credential for someone else's child | Issuer verification; rejectCredentialRequest returns the child to AwaitingCredential |
 | Passkey brute force | ~80 bits of randomness, Argon2id, 5-attempt lockout, rate limits per ID and IP |
-| Deliberate lockouts by guessing | Rate limits per IP; issuer clears after identity check; no value moves |
+| Deliberate lockouts by guessing | Rate limits per IP; the lock lifts by itself after an hour; no value moves |
 | Relayer key compromise | Relayer limited to holder-initiated transitions; children stay locked; pause by guardian; key in KMS with rotation |
 | Issuer key loss or compromise | 2-of-3 multisig with keys on separate hardware wallets; documented successor signers; no single key acts alone |
 | Database tampering | Register reconciled against on-chain events daily; any mismatch alerts and freezes affected records |
@@ -385,7 +385,7 @@ A daily job proves the register and the chain agree; any difference stops activi
 
 - **Reconciliation:** an indexer reads all contract events, rebuilds state and compares units, status and pending-child counts per assignment against the register. It re-checks the units invariant per bond and confirms every on-chain document hash matches a document held in the register.
 - **Audit log:** every app action records actor, role, assignment ID, IP, timestamp, request hash and resulting transaction hash (if any), in append-only storage.
-- **Approvals queue:** the issuer console lists pending items (credential requests, unlock and rotation requests, redemptions, credential lockouts, unrecorded mailings, children waiting on a UCC-3) with the evidence attached. Multisig signing happens from that queue.
+- **No approvals queue:** nothing an assignee does waits on the issuer. A tendered assignment or assign-out is the assignee's to accept, reject, lock or assign out at once, within the register's limits (amounts that add up, signed acts, the reconciliation freeze, a timed transfer-code lockout). The issuer's own follow-ups, such as an unrecorded mailing, are flagged on the record.
 - **Backups:** encrypted daily backups of the register and documents in a second region; quarterly restore test.
 - **Monitoring:** alerts on failed-claim spikes, relayer gas balance, reconciliation mismatches and any guardian pause.
 - **Change control:** contract and app changes go through review, tests and a rollback plan; contract deployments are signed by the multisig.

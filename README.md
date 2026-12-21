@@ -7,7 +7,7 @@ The register in Postgres is the only record. Polygon was retired in November 202
 - [`docs/workflow-spec.md`](docs/workflow-spec.md) — the original workflow spec. Its contract and on-chain sections describe the retired Polygon mirror.
 - [`prototypes/platform-console.jsx`](prototypes/platform-console.jsx) — the platform's back office: review queue for issuers and bonds, issuer list, bond directory, staff.
 - [`prototypes/issuer-account.jsx`](prototypes/issuer-account.jsx) — issuer sign-in, sign-up and teams.
-- [`prototypes/issuer-console.jsx`](prototypes/issuer-console.jsx) — the issuer console (approvals queue, bonds, records, event log), scoped to one issuer.
+- [`prototypes/issuer-console.jsx`](prototypes/issuer-console.jsx) — the issuer console (bonds, records, event log; no approvals: assignees never wait on the issuer), scoped to one issuer.
 - [`prototypes/holder-portal.jsx`](prototypes/holder-portal.jsx) — the public registry (assignee access, review, accept or reject, assign out, verify).
 
 The apps share one register in Postgres through a small API server (`server/`). The same server runs three times:
@@ -88,4 +88,5 @@ With Postgres on 127.0.0.1:54329 (trust auth) and the apps built:
 ```
 node e2e/holder-keys-e2e.mjs       # passkey rules, signed acts, re-verifies every kept signature
 node e2e/holder-browser-e2e.mjs    # the assignee portal in a browser, with a virtual passkey
+node e2e/no-approvals-e2e.mjs      # nothing waits on the issuer; a locked transfer code opens again by itself
 ```
