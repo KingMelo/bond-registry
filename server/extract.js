@@ -275,7 +275,7 @@ ${x.bond.length ? `<p>The bond's own NFT, and the fingerprints its mint transact
 <h2>7. How to check this extract</h2>
 <p><strong>The extract itself.</strong> ${verifyAt ? `Enter ${esc(ex.id)} on the Verify page at ${esc(verifyAt)}.` : `Enter ${esc(ex.id)} on the register's public Verify page.`}
 The register answers with the record it was made for, when it was made, and its contents SHA-256, which must equal ${esc(ex.digest)}.</p>
-${live ? `<p><strong>The NFT.</strong> Open ${esc(nftLink(live.nftId))}. Its URI points to this record on the register's Verify page with the amount it was minted for, and its issuer is ${esc(x.minter)}.
+${live ? `<p><strong>The NFT.</strong> Open ${esc(nftLink(live.nftId))}. Its URI points to its description on the register (with the amount it was minted for), which links to this record on the Verify page, and its issuer is ${esc(x.minter)}.
 Its mint transaction carries a memo (type ${esc("bond-registry/anchor/v1")}, JSON) with the fingerprints shown in section 6; they must equal the ones in section 3.</p>` : ""}
 <p><strong>A document.</strong> Compute the SHA-256 of the file (for example <code>shasum -a 256 file.pdf</code> or <code>certutil -hashfile file.pdf SHA256</code>) and compare it with section 3. The Verify page does the same in the browser without uploading the file.</p>
 <p><strong>A signed act.</strong> Each act's challenge is the SHA-256 of the JSON array

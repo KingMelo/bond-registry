@@ -187,6 +187,8 @@ function NftPanel({ issuerId, a, bond, nft, ledger, flash }) {
           {nft.anchor ? Object.keys(nft.anchor).filter((k) => /instrument|File|master/.test(k)).length + " in the mint transaction's memo" : "In the mint transaction"}</a>],
         nft?.nftId && !isBond && ["Transfers", nft.transferable ? "The holder can send it on; the register still decides who holds the assignment" : "Locked to its holder; the registry moves it"],
       ]} />
+      {ledger.funds?.low && <div className="mt-2"><Note kind="warn">The registry's minting account has {ledger.funds.spare.toFixed(2)} XRP to spare.
+        Add XRP to {ledger.minter} to keep issuing and moving NFTs.</Note></div>}
       {nft?.error && <div className="mt-2"><Note kind="caution">The last attempt on the ledger didn't go through: {nft.error} It's tried again automatically.</Note></div>}
       {!isBond && (
         <div className="mt-3">
@@ -1022,6 +1024,8 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                 ["Redeemed and retired", usd(bond.redeemed)],
                 ["Unassigned", usd(bond.unassigned)],
                 ["Check", reconciled(activeBond) ? "Reconciled — the lines add up to the total" : "Mismatch — activity frozen"],
+                nftLedger?.funds?.low && ["Minting account", <span data-testid="nft-funds-low" style={{ color: T.red }}>
+                  {nftLedger.funds.spare.toFixed(2)} XRP to spare. Add XRP to {nftLedger.minter} to keep issuing NFTs.</span>],
                 nftLedger && bond.review === "approved" && (() => {
                   const n = nfts.find((x) => x.ref === bond.id);
                   return ["XRPL NFT", n?.nftId

@@ -200,7 +200,10 @@ export async function minterAddress() {
 /* ---------------- what the register calls for ---------------- */
 
 const usd = (cents) => (Number(cents) / 100).toFixed(2);
-const uriFor = (ref, units) => REGISTRY + "/assignee?id=" + encodeURIComponent(ref) + "&amount=" + usd(units) + "#verify";
+// Each NFT's URI is its metadata on the public registry (XLS-24 style JSON: name, image, attributes), which
+// wallets and explorers show; the amount it was minted for is part of the URI, so it's fixed on the ledger.
+export const uriFor = (ref, units) => REGISTRY + "/api/nft/" + encodeURIComponent(ref) + "?amount=" + usd(units);
+export const verifyUrl = (ref) => REGISTRY + "/assignee?id=" + encodeURIComponent(ref) + "#verify";
 
 // What each mint anchors on the ledger, in its transaction's memo: the SHA-256 fingerprints of the
 // documents on record. Kept compact (a memo holds at most 1 KB); keys always in this order.
@@ -344,9 +347,10 @@ async function syncRef(w, bondId, ref, want, held) {
     if (row) await burn(w, row, "the record is no longer in effect");
     return true;
   }
-  if (row && (Number(row.units) !== want.units || row.transferable !== want.transferable || (row.anchor || null) !== want.anchor)) {
+  if (row && (Number(row.units) !== want.units || row.transferable !== want.transferable || (row.anchor || null) !== want.anchor || row.uri !== uriFor(ref, want.units))) {
     await burn(w, row, Number(row.units) !== want.units ? "the amount changed" : row.transferable !== want.transferable ? "transferability changed"
-      : row.anchor ? "the documents on record changed" : "re-issued to anchor its document fingerprints");
+      : (row.anchor || null) !== want.anchor ? (row.anchor ? "the documents on record changed" : "re-issued to anchor its document fingerprints")
+      : "re-issued with metadata wallets can show");
     row = null;
   }
   // A locked NFT follows the register: a different wallet on record means a new NFT.
@@ -407,12 +411,32 @@ async function syncBondNow(bondId) {
       }
     } finally { await c.query("select pg_advisory_unlock($1)", [key]).catch(() => {}); }
   } finally { c.release(); }
-  if (changed) await deps.bump();
+  if (changed) { await checkFunds().catch(() => {}); await deps.bump(); }
+}
+
+// The minting account's XRP: what it holds, what the ledger locks as reserve, and what's left to spend.
+const LOW_XRP = Number(process.env.XRPL_LOW_XRP || 5);
+async function checkFunds() {
+  const w = await minter();
+  const [a, si] = await Promise.all([rpc("account_info", { account: w.classicAddress, ledger_index: "validated" }), rpc("server_info")]);
+  if (!a.account_data) return;
+  const vl = si.info?.validated_ledger || {};
+  const balance = Number(a.account_data.Balance) / 1e6;
+  const reserve = Number(vl.reserve_base_xrp ?? 1) + Number(vl.reserve_inc_xrp ?? 0.2) * Number(a.account_data.OwnerCount || 0);
+  const spare = Math.round((balance - reserve) * 1e6) / 1e6;
+  await deps.pool.query(`insert into xrpl_state (k, v) values ($1, $2) on conflict (k) do update set v = excluded.v`,
+    [network + "_funds", JSON.stringify({ balance, reserve, spare, low: spare < LOW_XRP, lowAt: LOW_XRP, at: new Date().toISOString() })]);
+  if (spare < LOW_XRP) console.error("XRPL: the minting account", w.classicAddress, "has", spare, "XRP to spare; add XRP to keep issuing NFTs");
+}
+export async function funds() {
+  const v = (await deps.pool.query("select v from xrpl_state where k = $1", [network + "_funds"])).rows[0]?.v;
+  return v ? JSON.parse(v) : null;
 }
 
 /** Every bond with something to do: approved bonds, and bonds with a live NFT. */
 export async function syncAll() {
   if (!enabled || !deps) return;
+  await checkFunds().catch((e) => console.error("XRPL: checking the minting account -", e.message));
   const { rows } = await deps.pool.query(`select id from bonds where review = 'approved'
     union select distinct bond from xrpl_nfts where network = $1 and burned_at is null`, [network]);
   for (const r of rows) await syncBond(r.id).catch((e) => console.error("XRPL: syncing", r.id, "-", e.message));
@@ -424,6 +448,19 @@ export function start() {
   const run = () => syncAll().catch((e) => console.error("XRPL sync:", e.message));
   setTimeout(run, 3000);
   setInterval(run, SYNC_MS);
+  listen();
+}
+
+// Another service (the assignee portal) asks for a bond's sync through Postgres: NOTIFY xrpl_sync.
+/** Asks the issuer service to sync a bond now; inside a transaction, it's sent on commit. */
+export const requestSync = (c, bondId) => c.query("select pg_notify('xrpl_sync', $1)", [String(bondId)]);
+async function listen() {
+  try {
+    const c = await deps.pool.connect();
+    c.on("notification", (m) => { if (m.channel === "xrpl_sync" && m.payload) syncBond(m.payload).catch((e) => console.error("XRPL: syncing", m.payload, "-", e.message)); });
+    c.on("error", () => { c.release(true); setTimeout(listen, 5000); });
+    await c.query("listen xrpl_sync");
+  } catch (e) { console.error("XRPL: listening for sync requests -", e.message); setTimeout(listen, 5000); }
 }
 
 /** Re-issues a record's NFT now (to the wallet on record, or to the registry). */
@@ -461,4 +498,37 @@ export async function historyFor(q, refs) {
   return rows.map((r) => ({ ref: r.ref, kind: r.kind, nftId: r.nft_id, units: Number(r.units), transferable: r.transferable, owner: r.owner,
     offerTo: r.offer_to, mintTx: r.mint_tx, mintedAt: r.minted_at?.toISOString() || null, burnedAt: r.burned_at?.toISOString() || null,
     burnTx: r.burn_tx, burnReason: r.burn_reason, anchor: r.anchor ? JSON.parse(r.anchor) : null }));
+}
+
+/** The metadata an NFT's URI points to: what wallets and explorers show for it. Null if no NFT was ever minted for it. */
+export async function metadata(q, ref, amount, { bond, record, issuer } = {}) {
+  const rows = (await q.query(`select kind, nft_id, units, burned_at, mint_tx, anchor from xrpl_nfts
+    where network = $1 and ref = $2 and uri = $3 and nft_id is not null order by created_at desc`, [network, ref, uriFor(ref, Math.round(Number(amount) * 100))])).rows;
+  if (!rows.length) return null;
+  const n = rows[0], isBond = n.kind === "bond", current = rows.some((r) => !r.burned_at);
+  const dollars = "$" + (Number(n.units) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const anchor = n.anchor ? JSON.parse(n.anchor) : {};
+  return {
+    nftType: "bond-registry.v1",
+    name: isBond ? "Bond " + ref + (bond?.title ? " · " + bond.title : "") : "Assignment " + ref + " · " + dollars,
+    description: (isBond
+      ? "Registered bond " + ref + ", " + dollars + " total, on the Bond Interest Registry."
+      : "Assignment of " + dollars + " of bond " + (record?.bond || anchor.bond || "") + ", record " + ref + " on the Bond Interest Registry.")
+      + " The register is the record; this NFT is public proof of it and carries no rights. "
+      + (current ? "It matches the register now." : "It has since been replaced on the register; see the current record."),
+    image: REGISTRY + (isBond ? "/nft-bond.png" : "/nft-assignment.png"),
+    external_url: verifyUrl(ref),
+    collection: { name: "Bond " + (isBond ? ref : record?.bond || anchor.bond || ""), family: "Bond Interest Registry" },
+    attributes: [
+      { trait_type: "Kind", value: isBond ? "Bond" : "Assignment" },
+      { trait_type: isBond ? "Bond" : "Record", value: ref },
+      !isBond && { trait_type: "Bond", value: record?.bond || anchor.bond },
+      { trait_type: isBond ? "Total" : "Amount", value: dollars },
+      issuer && { trait_type: "Issuer", value: issuer },
+      { trait_type: "On the register", value: current ? "Current" : "Replaced" },
+      anchor.instrument && { trait_type: "Instrument SHA-256", value: anchor.instrument },
+      anchor.ucc1 && { trait_type: "UCC-1", value: anchor.ucc1 },
+      anchor.ucc3 && { trait_type: "UCC-3", value: anchor.ucc3 },
+    ].filter((a) => a && a.value),
+  };
 }

@@ -357,7 +357,7 @@ const bump = (c) => c.query("update meta set version = version + 1 where k = 'v'
 // register's version so open pages pick them up.
 nfts.init({ pool, seal, unseal, bump: () => bump(pool),
   event: (bond, id, ev, ref) => pool.query("insert into events (eid, bond, assignment, data) values ($1, $2, $3, $4)",
-    [crypto.randomUUID(), bond, id === "—" ? null : id, { bond, id, t: stampNow(), ev, actor: "REGISTRY", ref }]) });
+    [crypto.randomUUID(), bond, id, { bond, id, t: stampNow(), ev, actor: "REGISTRY", ref }]) });
 
 // Per-IP limit for anything that checks a secret.
 const hits = new Map();
@@ -459,7 +459,8 @@ async function readState(bondFilter, params) {
     events: events.rows.map((r) => ({ ...r.data, eid: r.eid })),
     responseDays: RESPONSE_DAYS,
     ...(nfts.enabled ? { nfts: await nfts.listFor(pool, [...bonds.rows.map((r) => r.data.id), ...regs.rows.map((r) => r.data.id)], { withErrors: APP === "issuer" }),
-      nftLedger: { network: nfts.network, explorer: nfts.explorer, minter: await nfts.minterAddress(), xaman: APP === "issuer" && xaman.configured() } } : {}),
+      nftLedger: { network: nfts.network, explorer: nfts.explorer, minter: await nfts.minterAddress(), xaman: APP !== "platform" && xaman.configured(),
+        ...(APP === "issuer" ? { funds: await nfts.funds() } : {}) } } : {}),
   };
 }
 
@@ -938,6 +939,8 @@ if (APP === "holder") {
   app.post("/api/commit", wrap(async (req, res) => {
     const nv = await tx(async (c) => {
       const revs = await holderSave(c, req.body, { assertions: req.body?.assertions || [] }, req);
+      // XRPL NFTs follow the assignee's acts too: the issuer service syncs the bond (sent on commit).
+      if (nfts.enabled) for (const b of new Set((req.body?.reg || []).map((a) => String(a.bond || "")).filter(Boolean))) await nfts.requestSync(c, b);
       return { version: await bump(c), revs };
     });
     res.json(nv);
@@ -1119,6 +1122,52 @@ if (APP === "holder") {
     const madeBy = isLender(session.id) ? rec.party + ", lender on the pledge of " + rec.lenderOf : rec.party + ", assignee of record";
     const ex = await extract.make(pool, baseOf(rec.id), { madeBy, nfts });
     res.type("html").send(extract.render(ex, { verifyAt: PUBLIC_URL + "/assignee#verify" }));
+  }));
+  // ---- The assignee's own NFT: they record the XRP wallet it goes to, and get a Xaman request to accept it.
+  async function holderNft(req) {
+    if (!nfts.enabled) throw new Reject(404, "XRPL NFTs aren't switched on for this registry.");
+    const session = needSession(req.body?.token);
+    if (isLender(session.id)) throw new Reject(403, "The NFT is the assignee's; a lender can't change it.");
+    const rec = (await pool.query("select bond, data from assignments where id = $1", [session.id])).rows[0];
+    if (!rec) throw new Reject(404, "No such record.");
+    return rec;
+  }
+  app.post("/api/holder/nft/wallet", wrap(async (req, res) => {
+    const rec = await holderNft(req);
+    const w = String(req.body?.wallet || "").trim() || null;
+    if (w && !nfts.addressOk(w)) throw new Reject(400, "That isn't an XRP Ledger address (it starts with r).");
+    if (w && w === await nfts.minterAddress()) throw new Reject(400, "That's the registry's own account. Enter your wallet's address.");
+    await tx(async (c) => {
+      await c.query(`insert into xrpl_nft_refs (ref, wallet, updated_at, updated_by) values ($1, $2, now(), 'assignee')
+        on conflict (ref) do update set wallet = excluded.wallet, updated_at = now(), updated_by = 'assignee'`, [rec.data.id, w]);
+      await c.query("insert into events (eid, bond, assignment, data) values ($1, $2, $3, $4)", [crypto.randomUUID(), rec.bond, rec.data.id,
+        { bond: rec.bond, id: rec.data.id, t: stampNow(), ev: w ? "NFTWalletRecorded" : "NFTWalletRemoved", actor: "HOLDER", ref: w || "—" }]);
+      await bump(c);
+      await nfts.requestSync(c, rec.bond);
+    });
+    res.json({ ok: true });
+  }));
+  app.post("/api/holder/nft/accept-link", wrap(async (req, res) => {
+    const rec = await holderNft(req);
+    if (!xaman.configured()) throw new Reject(404, "Xaman isn't set up on this site. Accept the offer in your wallet with its offer ID.");
+    const row = (await nfts.listFor(pool, [rec.data.id]))[0];
+    if (!row?.offerId) throw new Reject(409, "There's no NFT waiting for you to accept yet.");
+    try {
+      res.json(await xaman.createPayload({ txjson: { TransactionType: "NFTokenAcceptOffer", NFTokenSellOffer: row.offerId, Account: row.offerTo },
+        instruction: "Accept the NFT for your assignment " + rec.data.id + ".", expireMinutes: 60,
+        network: nfts.network === "mainnet" ? "MAINNET" : "TESTNET" }));
+    } catch (e) { throw new Reject(502, e.message); }
+  }));
+
+  // An NFT's metadata (its URI on the ledger points here): what wallets and explorers show for it.
+  app.get("/api/nft/:ref", wrap(async (req, res) => {
+    const ref = String(req.params.ref || "").toUpperCase();
+    const pub = (await pool.query(`select b.id, b.data, i.legal_name from bonds b join issuers i on i.id = b.issuer_id
+      where b.id = (select coalesce((select bond from assignments where id = $1), $1)) and i.status = any($2)`, [ref, PUBLIC_STATUSES])).rows[0];
+    const rec = pub && (await pool.query("select data from assignments where id = $1", [ref])).rows[0]?.data;
+    const m = pub && await nfts.metadata(pool, ref, req.query.amount, { bond: pub.data, record: rec ? { bond: rec.bond } : null, issuer: pub.legal_name });
+    if (!m) throw new Reject(404, "No NFT on the register matches that.");
+    res.set("Cache-Control", "public, max-age=300").set("Access-Control-Allow-Origin", "*").json(m);
   }));
   // Anyone can confirm an extract number: which record, when, and its contents' SHA-256. Never the contents.
   app.get("/api/extract/:id", wrap(async (req, res) => {
@@ -1941,6 +1990,7 @@ if (APP === "platform") {
       await c.query("insert into events (eid, bond, assignment, data) values ($1, $2, '—', $3)",
         [crypto.randomUUID(), req.params.id,
           { bond: req.params.id, id: "—", t: stampNow(), ev, actor: "PLATFORM", ref: note ? "0x" + sha256(note).slice(0, 6) + "…" + sha256(note).slice(-4) : "—" }]);
+      if (decision === "approved" && nfts.enabled) await nfts.requestSync(c, req.params.id); // its NFT, now
       return bump(c);
     });
     res.json({ version: v });

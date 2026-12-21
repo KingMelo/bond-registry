@@ -282,7 +282,7 @@ ok(after.status === "Accepted", "without the device key, nothing changes (" + af
 {
   await page.goto(H + "/assignee");
   await page.getByRole("button", { name: "Verify" }).click();
-  const box = page.getByLabel("Assignment or bond ID");
+  const box = page.getByLabel("Assignment, bond or extract number");
   await box.fill("PENS-0001-BD");
   await page.getByRole("button", { name: "Check the register" }).click();
   await page.getByText("Adds up to the total").waitFor({ timeout: 10000 }).catch(() => {});

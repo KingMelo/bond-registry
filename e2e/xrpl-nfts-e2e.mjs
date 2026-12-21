@@ -10,6 +10,7 @@
 import { spawn, execSync } from "node:child_process";
 import http from "node:http";
 import { createRequire } from "node:module";
+import { newDevice, signs, created } from "./fake-device.mjs";
 const require = createRequire(new URL("../package.json", import.meta.url));
 const xrpl = require("xrpl");
 const { chromium } = require("playwright");
@@ -59,7 +60,8 @@ await new Promise((r) => fake.listen(XPORT, r));
 execSync(`psql -h 127.0.0.1 -p 54329 -U postgres -q -c "drop database if exists xnft" -c "create database xnft"`, { stdio: "ignore" });
 const procs = [];
 process.on("exit", () => procs.forEach((c) => c.kill()));
-const env = { ...process.env, DATABASE_URL: DB, PASSKEY_PEPPER: "x", XRPL_NFTS: "testnet", XRPL_SYNC_MS: "10000",
+const env = { ...process.env, DATABASE_URL: DB, PASSKEY_PEPPER: "x", XRPL_NFTS: "testnet", XRPL_SYNC_MS: "10000", XRPL_LOW_XRP: "1000000",
+  HOLDER_RP_ID: "holder.test", HOLDER_ORIGIN: "https://holder.test",
   ASSIGNEE_URL: "https://registry.example", XAMAN_API_URL: `http://127.0.0.1:${XPORT}/api/v1/platform`, XAMAN_API_KEY: "k", XAMAN_API_SECRET: "s",
   NODE_USE_ENV_PROXY: "1", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost", NODE_NO_WARNINGS: "1" };
 const start = (app, port) => new Promise((res, rej) => {
@@ -101,7 +103,7 @@ const onLedger = await nftsOf(minter);
 for (const ref of LIVE) {
   const n = s.nfts.find((x) => x.ref === ref), l = onLedger.find((x) => x.NFTokenID === n.nftId);
   const uri = l && Buffer.from(l.URI, "hex").toString();
-  ok(l && l.Flags === 1 && uri === `https://registry.example/assignee?id=${ref}&amount=${(n.units / 100).toFixed(2)}#verify`,
+  ok(l && l.Flags === 1 && uri === `https://registry.example/api/nft/${ref}?amount=${(n.units / 100).toFixed(2)}`,
     ref + ": on the ledger, burnable, not transferable, URI " + uri);
 }
 ok(new Set(onLedger.filter((l) => s.nfts.some((n) => n.nftId === l.NFTokenID && n.ref.startsWith("KPII-0001"))).map((l) => l.NFTokenTaxon)).size === 1,
@@ -166,11 +168,13 @@ ok(n?.nftId && n.transferable, "the transferable NFT isn't burned for moving");
 // 5. A new amount: the old NFT is burned and a new one issued for it.
 const before2 = (await nftOf("KPII-0001-BD-A00002")).nftId;
 psql(`update assignments set data = data || '{"units": 2500000}' where id = 'KPII-0001-BD-A00002'`);
+psql(`update bonds set data = data || jsonb_build_object('unassigned', (data->>'unassigned')::bigint + 500000) where id = 'KPII-0001-BD'`); // the books still add up
 n = await until("new amount", async () => { const x = await nftOf("KPII-0001-BD-A00002"); return x?.units === 2500000 && x.nftId !== before2 && x.nftId && x; });
 ok(n && !(await nftsOf(minter)).some((l) => l.NFTokenID === before2), "the old amount's NFT is burned");
 
 // 6. Closed: burned, nothing new.
 psql(`update assignments set data = data || '{"status": "Redeemed"}' where id = 'KPII-0001-BD-A00002'`);
+psql(`update bonds set data = data || jsonb_build_object('redeemed', coalesce((data->>'redeemed')::bigint, 0) + 2500000) where id = 'KPII-0001-BD'`);
 await until("closed record burned", async () => !(await nftOf("KPII-0001-BD-A00002"))?.nftId);
 ok(psql("select burn_reason from xrpl_nfts where ref = 'KPII-0001-BD-A00002' order by created_at desc limit 1") === "the record is no longer in effect", "burned because it closed");
 
@@ -195,6 +199,81 @@ ok(n && (await nftOf("KPII-0003-BD")).nftId === beforeBond, "other NFTs are left
 await start("holder", 5015);
 const pub = await (await fetch(H + "/api/state")).json();
 ok(pub.nfts?.length >= 5 && pub.nfts.every((x) => !("setting" in x) && !("error" in x)) && pub.nftLedger?.minter === minter, "the public registry lists the NFTs, without the issuer's settings");
+// The metadata each NFT's URI points to, as wallets read it.
+{
+  const live = pub.nfts.find((x) => x.ref === "KPII-0001-BD-A00001");
+  const m = await (await fetch(H + "/api/nft/KPII-0001-BD-A00001?amount=" + (live.units / 100).toFixed(2))).json();
+  ok(m.name?.startsWith("Assignment KPII-0001-BD-A00001") && m.image === "https://registry.example/nft-assignment.png"
+    && m.external_url === "https://registry.example/assignee?id=KPII-0001-BD-A00001#verify"
+    && m.attributes.some((a) => a.trait_type === "On the register" && a.value === "Current"), "an NFT's metadata: name, image, link and status " + JSON.stringify(m.attributes));
+  const old = await (await fetch(H + "/api/nft/KPII-0001-BD-A00002?amount=30000.00")).json();
+  ok(old.attributes?.some((a) => a.trait_type === "On the register" && a.value === "Replaced"), "a burned NFT's metadata says it was replaced");
+  ok((await fetch(H + "/api/nft/KPII-0001-BD-A00001?amount=1.00")).status === 404, "an amount no NFT was minted for is not found");
+  const bm = await (await fetch(H + "/api/nft/KPII-0001-BD?amount=100000000.00")).json();
+  ok(bm.image === "https://registry.example/nft-bond.png" && bm.attributes.some((a) => a.trait_type === "UCC-1"), "the bond NFT's metadata, with its UCC-1");
+  ok((await fetch(H + "/nft-assignment.png")).headers.get("content-type") === "image/png", "the image is served");
+}
+
+// 9a. The minting account's funds: the console warns when they run low (the test sets the bar very high).
+{
+  const f = (await state()).nftLedger.funds;
+  ok(f && f.balance > 0 && f.spare < f.balance && f.low === true, "the console knows the minting account's spare XRP, and warns when it's low: " + JSON.stringify(f));
+  ok(!("funds" in pub.nftLedger), "the public registry doesn't get it");
+}
+
+// 9c. The assignee's side, through the assignee portal with a passkey: their own wallet, and a real partial assign-out.
+{
+  const hcall = async (path, body) => { const r = await fetch(H + path, { method: "POST", headers: { "Content-Type": "application/json", Origin: H }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(path + " " + r.status + " " + (j.error || "")), { status: r.status }); return j; };
+  const hst = async () => (await fetch(H + "/api/state")).json();
+  const phone = newDevice();
+  const si = await hcall("/api/holder/signin", { id: "KPII-0001-BD-A00001", passkey: "7KQM-R4XW-9TPH-C2NV" });
+  const cr = created(phone, si.enroll);
+  const kp = await hcall("/api/holder/key/prepare", { token: si.token, ...cr });
+  await hcall("/api/holder/key", { token: si.token, ...cr, assertion: signs(phone, kp.challenge) });
+  const tok = si.token;
+  // Their own wallet: the NFT is offered there, promptly (the portal asks the issuer service to sync).
+  let e = await hcall("/api/holder/nft/wallet", { token: tok, wallet: "rBad" }).then(() => null, (x) => x);
+  ok(e?.status === 400, "the assignee portal refuses a bad address");
+  await hcall("/api/holder/nft/wallet", { token: tok, wallet: walletA.classicAddress });
+  let x = await until("offer to the assignee's own wallet", async () => { const y = await nftOf("KPII-0001-BD-A00001"); return y?.offerTo === walletA.classicAddress && y.offerId && y; }, 60);
+  ok(!!x, "the assignee records their own wallet, and the NFT is offered to it within a minute");
+  const link = await hcall("/api/holder/nft/accept-link", { token: tok });
+  ok(link.link && asked.at(-1)?.txjson?.NFTokenSellOffer === x.offerId, "the assignee gets a Xaman request to accept it");
+  ok(psql("select data->>'actor' from events where data->>'ev' = 'NFTWalletRecorded' order by seq desc limit 1") === "HOLDER", "recording the wallet is in the log, by the assignee");
+  await send(walletA, { TransactionType: "NFTokenAcceptOffer", NFTokenSellOffer: x.offerId });
+  x = await until("A holds it", async () => { const y = await nftOf("KPII-0001-BD-A00001"); return y?.owner === walletA.classicAddress && y; });
+  const parentNft = x.nftId;
+
+  // A partial assign-out of $30,000.00, signed with the assignor's passkey.
+  const hsave = async (token, dev, body) => {
+    const full = { base: (await hst()).version, bonds: [], events: [], ...body, token };
+    const { sign } = await hcall("/api/holder/prepare", full);
+    return hcall("/api/commit", { ...full, assertions: sign.map((q) => signs(dev, q.challenge)) });
+  };
+  const a1 = (await hst()).reg.find((a) => a.id === "KPII-0001-BD-A00001");
+  const child = { id: "KPII-0001-BD-A00001-1", bond: "KPII-0001-BD", parent: a1.id, origin: "AssignOut", assignor: "Company A", party: "Company F",
+    contact: "R", position: "", address: "addr", units: 3000000, issuedUnits: 3000000, status: "Issued", created: "Dec 21, 2026",
+    accepted: null, docHash: "0x" + "ab".repeat(32), filingRef: null, deliveryRef: null };
+  await hsave(tok, phone, { reg: [{ ...a1, units: a1.units - 3000000 }, child],
+    events: [{ eid: "e-ao-" + Date.now(), bond: "KPII-0001-BD", id: child.id, t: "now", ev: "AssignedOut", actor: "RELAYER", ref: "—" }] });
+  x = await until("parent re-issued for the remainder", async () => { const y = await nftOf("KPII-0001-BD-A00001"); return y?.nftId && y.nftId !== parentNft && y.units === a1.units - 3000000 && y.offerTo === walletA.classicAddress && y; });
+  ok(!!x, "after a partial assign-out, the parent's NFT is burned and a new one for the remainder is offered to its wallet");
+  ok(!(await nftsOf(walletA.classicAddress)).some((l) => l.NFTokenID === parentNft), "the old NFT is gone from the assignor's wallet");
+  ok(!(await nftOf(child.id))?.nftId, "the assign-out has no NFT while it's only an offer");
+  // The new assignee signs in with their transfer code on their own phone and accepts.
+  const code2 = (await hcall("/api/holder/assignee-code", { token: tok, id: child.id })).code;
+  const phone2 = newDevice();
+  const s2 = await hcall("/api/holder/signin", { id: child.id, passkey: code2 });
+  const c2 = created(phone2, s2.enroll);
+  const k2 = await hcall("/api/holder/key/prepare", { token: s2.token, ...c2 });
+  await hcall("/api/holder/key", { token: s2.token, ...c2, assertion: signs(phone2, k2.challenge) });
+  const ch = (await hst()).reg.find((a) => a.id === child.id);
+  await hsave(s2.token, phone2, { reg: [{ ...ch, status: "Accepted", accepted: "now", effective: "holder" }],
+    events: [{ eid: "e-ack-" + Date.now(), bond: "KPII-0001-BD", id: child.id, t: "now", ev: "Acknowledged", actor: "RELAYER", ref: "—" }] });
+  x = await until("the new assignee's NFT", async () => { const y = await nftOf(child.id); return y?.nftId && y; });
+  ok(x && x.units === 3000000 && x.owner === minter, "once the new assignee accepts, their own NFT is issued for $30,000.00 (held for them: no wallet yet)");
+}
 
 // 9b. The certified extract: the record's NFT with links, its burned NFTs, and nothing about Canton.
 {

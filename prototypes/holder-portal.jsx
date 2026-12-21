@@ -409,6 +409,76 @@ function nftRow(nfts, ledger, ref, amountNow) {
     {n.anchor && n.mintTx && <>{" · "}<a href={ledger.explorer + "/transactions/" + n.mintTx} target="_blank" rel="noreferrer" style={linkStyle}>document fingerprints on the ledger</a></>}</span>];
 }
 
+/* ---------------- the assignee's NFT on the XRP Ledger ---------------- */
+
+function HolderNft({ rec, nfts, ledger, token, flash }) {
+  const n = (nfts || []).find((x) => x.ref === rec.id);
+  const [wallet, setWallet] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [xaman, setXaman] = useState(null);
+  if (!ledger) return null;
+  const net = ledger.network === "mainnet" ? "XRP Ledger" : "XRP Ledger testnet";
+  const inEffect = !["Issued", "AwaitingCredential", "CredentialRequested", "Redeemed", "Superseded", "Cancelled", "Rejected"].includes(rec.status);
+  const forYou = n?.offerId && n.owner === ledger.minter;
+  const yours = n?.nftId && n.owner && n.owner !== ledger.minter;
+  const save = async (w) => {
+    setBusy(true);
+    try { await api.holderNftWallet(token, w); setEditing(false); flash(w ? "Saved. The NFT is offered to that wallet within a minute or two." : "Removed. The registry holds the NFT for you."); }
+    catch (e) { flash(e.message); } finally { setBusy(false); }
+  };
+  const accept = async () => {
+    setBusy(true);
+    try { setXaman(await api.holderNftAccept(token)); } catch (e) { flash(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <div className="mt-6" data-testid="holder-nft">
+      <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 6 }}>Your NFT on the {net}</div>
+      <p style={{ fontSize: 13, color: T.inkSoft, lineHeight: 1.6, marginBottom: 10 }}>
+        Public proof of this assignment. It's optional and gives no rights of its own: your assignment is the record on the register.
+      </p>
+      <Rows data={[
+        ["NFT", n?.nftId ? <a href={ledger.explorer + "/nft/" + n.nftId} target="_blank" rel="noreferrer" style={linkStyle}>{n.nftId.slice(0, 8) + "…" + n.nftId.slice(-6)}</a>
+          : inEffect ? "Being issued" : "Issued once your assignment takes effect"],
+        n?.nftId && ["For", usd(n.units)],
+        n?.nftId && ["Where it is", yours ? "In wallet " + n.owner.slice(0, 6) + "…" + n.owner.slice(-4)
+          : forYou ? "Offered to your wallet " + n.offerTo.slice(0, 6) + "…" + n.offerTo.slice(-4) + ", waiting for you to accept" : "Held for you by the registry"],
+      ]} />
+      {forYou && (
+        <div className="mt-3">
+          {ledger.xaman !== false && <Button disabled={busy} onClick={accept}>{busy ? "Opening Xaman…" : "Accept it with Xaman"}</Button>}
+          {xaman && (
+            <div className="mt-3 flex gap-4 items-center flex-wrap">
+              <img src={xaman.qrPng} alt="Scan with Xaman" width={150} height={150} />
+              <div style={{ fontSize: 13, color: T.ink, lineHeight: 1.6 }}>Scan this with Xaman, or <a href={xaman.link} target="_blank" rel="noreferrer" style={linkStyle}>open the request</a> on this device.<br />The NFT shows here once the ledger has it.</div>
+            </div>
+          )}
+          <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 8, lineHeight: 1.5, wordBreak: "break-all" }}>
+            In another XRPL wallet, accept the NFT offer <span style={{ fontVariantNumeric: "tabular-nums", color: T.ink }}>{n.offerId}</span>.
+          </div>
+        </div>
+      )}
+      <div className="mt-3">
+        {!editing ? (
+          <button style={{ fontSize: 13, color: T.inkSoft, background: "none", border: "none", textDecoration: "underline", textUnderlineOffset: 2, cursor: "pointer", padding: 0 }}
+            onClick={() => { setWallet(n?.offerTo || (yours ? n.owner : "")); setEditing(true); }}>
+            {forYou || yours ? "Use a different XRP wallet" : "Receive it in your own XRP wallet"}</button>
+        ) : (
+          <div>
+            <Field label="Your XRP wallet address" value={wallet} onChange={setWallet} placeholder="r…" mono />
+            <div className="flex gap-3">
+              <Button disabled={busy || !wallet.trim()} onClick={() => save(wallet.trim())}>{busy ? "Saving…" : "Save wallet"}</Button>
+              <Button variant="quiet" onClick={() => setEditing(false)}>Cancel</Button>
+            </div>
+            {(forYou || yours) && <div className="mt-2"><button style={{ fontSize: 13, color: T.inkSoft, background: "none", border: "none", textDecoration: "underline", cursor: "pointer", padding: 0 }}
+              onClick={() => save("")}>Let the registry hold it instead</button></div>}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function VerifyRegister({ reg, bonds = [], events = [], issuerOf, nfts = [], nftLedger = null }) {
   const start = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("id") || "" : "";
   const [q, setQ] = useState(start);
@@ -1269,6 +1339,9 @@ export default function HolderPortal() {
                   onClick={() => openExtract("/api/holder/extract", { token: session.current.token }).catch((e) => flash(e.message))}>
                   Print a certified extract of this record</button>
               </div>
+            )}
+            {session.current && !session.current.lender && nftLedger && (
+              <HolderNft rec={open} nfts={nfts} ledger={nftLedger} token={session.current.token} flash={flash} />
             )}
             {canton?.enabled && canton.party && session.current && (
               <>

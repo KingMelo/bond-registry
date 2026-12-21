@@ -44,15 +44,24 @@ Passkeys are generated in the issuer console, shown once, and stored only as a s
 Off unless `XRPL_NFTS` is `testnet` or `mainnet` (set on every service; the issuer service does the minting). Each NFT is a snapshot of the register, and the register decides:
 
 - **One NFT per approved bond,** held by the registry's minting account, and **one per assignment in effect** (accepted, locked or pending redemption) for its amount. An offer not yet accepted, and a closed record, has none.
-- **Its URI** points to the public verify page with the amount it was minted for: `https://registry.omni-stance.com/assignee?id=<record>&amount=1700.00#verify`. One bond's NFTs share a taxon (from the bond ID). Every mint, burn, offer, acceptance and move is in the event log, by the `REGISTRY` actor.
+- **Its URI** is its metadata on the public registry, with the amount it was minted for: `https://registry.omni-stance.com/api/nft/<record>?amount=1700.00`. That JSON (name, description, image, attributes, `external_url` to the verify page, in the XLS-24 style) is what Xaman and explorers show; it also says whether the NFT still matches the register. One bond's NFTs share a taxon (from the bond ID). Every mint, burn, offer, acceptance and move is in the event log, by the `REGISTRY` actor.
 - **Every NFT is burnable by the registry** (defeasible). When an amount changes, a record closes (assigned out, redeemed, superseded, cancelled) or the issuer asks, the NFT is burned, and a new one is issued if the record is still in effect.
-- **Wallets are optional.** The registry holds an NFT until the issuer records the assignee's XRP wallet on the record (console, record sheet, "NFT on the XRP Ledger"); it is then offered to that wallet, and the assignee accepts it there: in any XRPL wallet, or with the Xaman link the console makes when Xaman is set up.
+- **Wallets are optional.** The registry holds an NFT until an XRP wallet is on the record: the issuer records it (console, record sheet, "NFT on the XRP Ledger") or the assignee does, signed in to the portal ("Receive it in your own XRP wallet"). It is then offered to that wallet, and the assignee accepts it there: in any XRPL wallet with the offer ID, or with a Xaman link (console and portal, when Xaman is set up on that service). Saves in the portal and bond approvals on the platform wake the issuer service's sync at once (Postgres `NOTIFY`).
 - **Locked by default:** only the registry moves it (a new wallet on record burns it and offers a new one). The issuer can tick **Let the holder send it on themselves** per record; that NFT is re-issued as transferable, its holder can send it, and the console and verify page show where it went. The wallet on record follows it, so a re-issue goes to whoever holds it now. The register still decides who holds the assignment.
 - The sync runs after each save and every two minutes (`XRPL_SYNC_MS`), over JSON-RPC (`XRPL_RPC_URL`; XRPL Labs' testnet node, or xrplcluster.com on mainnet). Mints are recorded before they're sent, so a restart never mints twice.
 - **Minting account:** `XRPL_NFT_SEED` on the issuer service. Required on mainnet, and it needs XRP for fees and the owner reserve. On testnet, if it isn't set, one is made, funded from the faucet and kept sealed in the database.
 - **Document fingerprints on the ledger.** Each mint transaction carries a memo (type `bond-registry/anchor/v1`, JSON) with the SHA-256 fingerprints on record: for a bond, its instrument, UCC-1 (number and filed copy) and master agreement; for an assignment, its signed instrument and UCC-3. If they change, the NFT is re-issued with the new ones, so the ledger keeps a permanent record of what was anchored and when.
 - **Certified extracts** show the record's live NFT (with links to it and its mint transaction on the ledger's explorer), its earlier burned NFTs with the reason for each, and the bond's NFT.
 - Tested by `e2e/xrpl-nfts-e2e.mjs` against the real XRPL testnet.
+- **Low funds:** the console warns when the minting account's spare XRP (balance less reserves) is under `XRPL_LOW_XRP` (default 5).
+
+### Going to mainnet
+
+1. Create an XRP account for minting, fund it (about 2 XRP per NFT in effect covers the reserves, plus fees), and set its seed as `XRPL_NFT_SEED` on the issuer service (registrar). Keep the seed only there.
+2. Set `XRPL_NFTS=mainnet` on all three services (registrar, interest-registry, platform). Optionally set `XRPL_RPC_URL` to your own node.
+3. For the assignee's Xaman button, give the holder service (interest-registry) the same `XAMAN_API_KEY` and `XAMAN_API_SECRET` as the issuer service (Railway references work: `${{registrar.XAMAN_API_KEY}}`).
+4. Deploy. The first sync mints the bond and assignment NFTs on mainnet; the testnet ones stay on testnet and are no longer shown.
+5. Keep the account above `XRPL_LOW_XRP`; the console shows a warning before it runs out.
 
 ## Running locally
 
