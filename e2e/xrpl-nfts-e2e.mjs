@@ -107,6 +107,28 @@ for (const ref of LIVE) {
 ok(new Set(onLedger.filter((l) => s.nfts.some((n) => n.nftId === l.NFTokenID && n.ref.startsWith("KPII-0001"))).map((l) => l.NFTokenTaxon)).size === 1,
   "one bond's NFTs share a taxon");
 ok(psql("select count(*) from events where data->>'ev' = 'NFTMinted'") === "6", "each mint is in the event log");
+// Each mint transaction's memo anchors the fingerprints on record.
+const memoOf = async (hash) => { const t = await rpc("tx", { transaction: hash }); const m = (t.tx_json || t).Memos?.[0]?.Memo;
+  return m && { type: Buffer.from(m.MemoType, "hex").toString(), data: JSON.parse(Buffer.from(m.MemoData, "hex").toString()) }; };
+{
+  const bondData = JSON.parse(psql("select data from bonds where id = 'KPII-0001-BD'"));
+  const m = await memoOf(s.nfts.find((x) => x.ref === "KPII-0001-BD").mintTx);
+  ok(m?.type === "bond-registry/anchor/v1" && m.data.bond === "KPII-0001-BD" && m.data.instrument === bondData.instrumentHash
+    && m.data.ucc1 === bondData.ucc1.number && m.data.ucc1File === bondData.ucc1.hash && m.data.total === (bondData.total / 100).toFixed(2),
+    "the bond NFT's mint anchors the instrument and UCC-1 fingerprints: " + JSON.stringify(m?.data));
+  const recData = JSON.parse(psql("select data from assignments where id = 'KPII-0001-BD-A00001'"));
+  const mr = await memoOf(s.nfts.find((x) => x.ref === "KPII-0001-BD-A00001").mintTx);
+  ok(mr?.data.record === "KPII-0001-BD-A00001" && mr.data.instrument === recData.docHash, "an assignment NFT's mint anchors its signed instrument");
+  ok(s.nfts.find((x) => x.ref === "KPII-0001-BD").anchor?.instrument === bondData.instrumentHash, "the console gets the anchored fingerprints");
+}
+// A bond NFT minted before fingerprints were anchored is re-issued once with them.
+{
+  const before = s.nfts.find((x) => x.ref === "KPII-0003-BD").nftId;
+  psql("update xrpl_nfts set anchor = null where ref = 'KPII-0003-BD' and burned_at is null");
+  await settings("KPII-0001-BD-A00001", {}); // any change starts a sync of KPII-0001-BD; KPII-0003-BD waits for the timer
+  const after = await until("re-anchored", async () => { const x = await nftOf("KPII-0003-BD"); return x?.nftId && x.nftId !== before && x.anchor && x; });
+  ok(after && psql("select burn_reason from xrpl_nfts where nft_id = '" + before + "'") === "re-issued to anchor its document fingerprints", "an NFT without fingerprints is re-issued with them");
+}
 
 // 2. Offered to the assignee's wallet, and accepted there.
 const [walletA, walletB] = await Promise.all([fund(), fund()]);
@@ -180,6 +202,7 @@ ok(pub.nfts?.length >= 5 && pub.nfts.every((x) => !("setting" in x) && !("error"
   ok(r.status === 200 && html.includes("The record on the XRP Ledger") && html.includes(`href="https://testnet.xrpl.org/nft/${live.nftId}"`),
     "the certified extract links to the record's NFT on the ledger");
   ok(html.includes("Earlier NFTs for this record") && !/canton/i.test(html), "and lists its burned NFTs, with no Canton section");
+  ok(html.includes("On the ledger: Signed instrument (SHA-256)") && html.includes("Its mint transaction"), "and the fingerprints anchored on the ledger, for the record and the bond");
 }
 
 // 10. In a browser: the console's NFT panel, and the public verify page.

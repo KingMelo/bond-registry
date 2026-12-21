@@ -405,7 +405,8 @@ function nftRow(nfts, ledger, ref, amountNow) {
     : "held by " + n.owner.slice(0, 6) + "…" + n.owner.slice(-4);
   const label = ledger.network === "mainnet" ? "XRP Ledger NFT" : "XRP Ledger NFT (testnet)";
   return [label, <span key="n"><a href={ledger.explorer + "/nft/" + n.nftId} target="_blank" rel="noreferrer" style={linkStyle}>{n.nftId.slice(0, 8) + "…" + n.nftId.slice(-6)}</a>
-    {" · for " + usd(n.units) + (amountNow != null && Number(amountNow) !== n.units ? " (being re-issued)" : "") + " · " + where}</span>];
+    {" · for " + usd(n.units) + (amountNow != null && Number(amountNow) !== n.units ? " (being re-issued)" : "") + " · " + where}
+    {n.anchor && n.mintTx && <>{" · "}<a href={ledger.explorer + "/transactions/" + n.mintTx} target="_blank" rel="noreferrer" style={linkStyle}>document fingerprints on the ledger</a></>}</span>];
 }
 
 function VerifyRegister({ reg, bonds = [], events = [], issuerOf, nfts = [], nftLedger = null }) {

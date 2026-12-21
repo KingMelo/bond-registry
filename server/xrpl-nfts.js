@@ -50,6 +50,8 @@ export const SCHEMA = `
     ref text primary key, transferable boolean not null default false, wallet text,
     last_error text, error_at timestamptz, updated_at timestamptz not null default now(), updated_by text);
   create table if not exists xrpl_state (k text primary key, v text not null);
+  -- The fingerprints anchored in the mint transaction's memo (JSON), as minted.
+  alter table xrpl_nfts add column if not exists anchor text;
 `;
 
 export class NftError extends Error { constructor(m, status = 502) { super(m); this.status = status; } }
@@ -200,18 +202,27 @@ export async function minterAddress() {
 const usd = (cents) => (Number(cents) / 100).toFixed(2);
 const uriFor = (ref, units) => REGISTRY + "/assignee?id=" + encodeURIComponent(ref) + "&amount=" + usd(units) + "#verify";
 
-/** The NFTs one bond should have now: { ref: { kind, units, transferable, wallet } }. */
+// What each mint anchors on the ledger, in its transaction's memo: the SHA-256 fingerprints of the
+// documents on record. Kept compact (a memo holds at most 1 KB); keys always in this order.
+const MEMO_TYPE = "bond-registry/anchor/v1";
+const compact = (o) => JSON.stringify(Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null && v !== undefined && v !== "")));
+const bondAnchor = (d) => compact({ bond: d.id, total: usd(d.total), instrument: d.instrumentHash || null,
+  ucc1: d.ucc1?.number || null, ucc1File: d.ucc1?.hash || null, master: d.masterHash || null });
+const recordAnchor = (a) => compact({ record: a.id, bond: a.bond, amount: usd(a.units), instrument: a.docHash || null,
+  ucc3: a.filingNumber || null, ucc3File: a.filingDoc || null });
+
+/** The NFTs one bond should have now: { ref: { kind, units, transferable, wallet, anchor } }. */
 async function wanted(c, bondId) {
   const b = (await c.query(`select b.data, b.review, i.status from bonds b join issuers i on i.id = b.issuer_id where b.id = $1`, [bondId])).rows[0];
   const out = {};
   if (!b || b.review !== "approved" || !["approved", "suspended"].includes(b.status)) return out;
-  out[bondId] = { kind: "bond", units: Number(b.data.total), transferable: false, wallet: null };
+  out[bondId] = { kind: "bond", units: Number(b.data.total), transferable: false, wallet: null, anchor: bondAnchor({ ...b.data, id: bondId }) };
   const recs = (await c.query("select data from assignments where bond = $1", [bondId])).rows.map((r) => r.data);
   const prefs = new Map((await c.query("select ref, transferable, wallet from xrpl_nft_refs where ref = any($1)", [recs.map((a) => a.id)])).rows.map((r) => [r.ref, r]));
   for (const a of recs) {
     if (NOT_YET.includes(a.status) || CLOSED.includes(a.status) || !(Number(a.units) > 0)) continue;
     const p = prefs.get(a.id);
-    out[a.id] = { kind: "record", units: Number(a.units), transferable: !!p?.transferable, wallet: p?.wallet || null };
+    out[a.id] = { kind: "record", units: Number(a.units), transferable: !!p?.transferable, wallet: p?.wallet || null, anchor: recordAnchor(a) };
   }
   return out;
 }
@@ -227,11 +238,12 @@ async function mint(w, bondId, ref, want) {
   const { pool } = deps;
   const id = "nft_" + crypto.randomBytes(9).toString("base64url");
   const uri = uriFor(ref, want.units);
-  await pool.query(`insert into xrpl_nfts (id, ref, kind, bond, network, units, transferable, uri)
-    values ($1, $2, $3, $4, $5, $6, $7, $8)`, [id, ref, want.kind, bondId, network, want.units, want.transferable, uri]);
+  await pool.query(`insert into xrpl_nfts (id, ref, kind, bond, network, units, transferable, uri, anchor)
+    values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, [id, ref, want.kind, bondId, network, want.units, want.transferable, uri, want.anchor]);
   try {
     const r = await submit(w, { TransactionType: "NFTokenMint", NFTokenTaxon: taxonOf(bondId),
-      Flags: BURNABLE | (want.transferable ? TRANSFERABLE : 0), URI: toHex(uri) },
+      Flags: BURNABLE | (want.transferable ? TRANSFERABLE : 0), URI: toHex(uri),
+      Memos: [{ Memo: { MemoType: toHex(MEMO_TYPE), MemoFormat: toHex("application/json"), MemoData: toHex(want.anchor) } }] },
     (hash) => pool.query("update xrpl_nfts set mint_tx = $2 where id = $1", [id, hash]));
     if (r.expired) { await pool.query("delete from xrpl_nfts where id = $1 and nft_id is null", [id]); throw new NftError("The mint expired before it got into a ledger; the next sync tries again."); }
     await minted(id, r.meta, w.classicAddress);
@@ -324,8 +336,9 @@ async function syncRef(w, bondId, ref, want, held) {
     if (row) await burn(w, row, "the record is no longer in effect");
     return true;
   }
-  if (row && (Number(row.units) !== want.units || row.transferable !== want.transferable)) {
-    await burn(w, row, Number(row.units) !== want.units ? "the amount changed" : "transferability changed");
+  if (row && (Number(row.units) !== want.units || row.transferable !== want.transferable || (row.anchor || null) !== want.anchor)) {
+    await burn(w, row, Number(row.units) !== want.units ? "the amount changed" : row.transferable !== want.transferable ? "transferability changed"
+      : row.anchor ? "the documents on record changed" : "re-issued to anchor its document fingerprints");
     row = null;
   }
   // A locked NFT follows the register: a different wallet on record means a new NFT.
@@ -419,14 +432,14 @@ export async function reissue(ref) {
 export async function listFor(q, refs, { withErrors = false } = {}) {
   if (!enabled || !refs.length) return [];
   const [rows, prefs] = await Promise.all([
-    q.query(`select ref, kind, nft_id, units, transferable, owner, offer_id, offer_to, mint_tx, minted_at
+    q.query(`select ref, kind, nft_id, units, transferable, owner, offer_id, offer_to, mint_tx, minted_at, anchor
       from xrpl_nfts where network = $1 and burned_at is null and ref = any($2)`, [network, refs]),
     q.query("select ref, transferable, wallet, last_error, error_at from xrpl_nft_refs where ref = any($1)", [refs]),
   ]);
   const p = new Map(prefs.rows.map((r) => [r.ref, r]));
   const out = new Map(rows.rows.map((r) => [r.ref, {
     ref: r.ref, kind: r.kind, nftId: r.nft_id, units: Number(r.units), transferable: r.transferable,
-    owner: r.owner, offerTo: r.offer_to, offerId: r.offer_id, mintTx: r.mint_tx, mintedAt: r.minted_at }]));
+    owner: r.owner, offerTo: r.offer_to, offerId: r.offer_id, mintTx: r.mint_tx, mintedAt: r.minted_at, anchor: r.anchor ? JSON.parse(r.anchor) : null }]));
   if (withErrors) for (const [ref, x] of p) out.set(ref, { ref, ...(out.get(ref) || {}),
     setting: { transferable: x.transferable, wallet: x.wallet }, error: x.last_error, errorAt: x.error_at });
   return [...out.values()];
@@ -435,9 +448,9 @@ export async function listFor(q, refs, { withErrors = false } = {}) {
 /** Every NFT ever minted for these refs on this network, live and burned, oldest first: for the certified extract. */
 export async function historyFor(q, refs) {
   if (!enabled || !refs.length) return [];
-  const { rows } = await q.query(`select ref, kind, nft_id, units, transferable, owner, offer_to, mint_tx, minted_at, burned_at, burn_tx, burn_reason
+  const { rows } = await q.query(`select ref, kind, nft_id, units, transferable, owner, offer_to, mint_tx, minted_at, burned_at, burn_tx, burn_reason, anchor
     from xrpl_nfts where network = $1 and ref = any($2) and nft_id is not null order by created_at`, [network, refs]);
   return rows.map((r) => ({ ref: r.ref, kind: r.kind, nftId: r.nft_id, units: Number(r.units), transferable: r.transferable, owner: r.owner,
     offerTo: r.offer_to, mintTx: r.mint_tx, mintedAt: r.minted_at?.toISOString() || null, burnedAt: r.burned_at?.toISOString() || null,
-    burnTx: r.burn_tx, burnReason: r.burn_reason }));
+    burnTx: r.burn_tx, burnReason: r.burn_reason, anchor: r.anchor ? JSON.parse(r.anchor) : null }));
 }

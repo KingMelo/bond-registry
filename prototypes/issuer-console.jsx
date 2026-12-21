@@ -183,6 +183,8 @@ function NftPanel({ issuerId, a, bond, nft, ledger, flash }) {
           : due ? "Waiting to be minted" : NFT_CLOSED.includes(status) ? "None: the record is closed" : "Minted once the assignment takes effect"],
         nft?.nftId && ["Minted for", usd(nft.units)],
         nft?.nftId && ["Where it is", nftWhere(nft, ledger)],
+        nft?.nftId && nft.mintTx && ["Fingerprints on the ledger", <a href={ledger.explorer + "/transactions/" + nft.mintTx} target="_blank" rel="noreferrer" style={{ color: T.ink, textDecoration: "underline" }}>
+          {nft.anchor ? Object.keys(nft.anchor).filter((k) => /instrument|File|master/.test(k)).length + " in the mint transaction's memo" : "In the mint transaction"}</a>],
         nft?.nftId && !isBond && ["Transfers", nft.transferable ? "The holder can send it on; the register still decides who holds the assignment" : "Locked to its holder; the registry moves it"],
       ]} />
       {nft?.error && <div className="mt-2"><Note kind="caution">The last attempt on the ledger didn't go through: {nft.error} It's tried again automatically.</Note></div>}
@@ -1022,7 +1024,8 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                 nftLedger && bond.review === "approved" && (() => {
                   const n = nfts.find((x) => x.ref === bond.id);
                   return ["XRPL NFT", n?.nftId
-                    ? <span data-testid="bond-nft"><a href={nftLedger.explorer + "/nft/" + n.nftId} target="_blank" rel="noreferrer" style={{ color: T.ink, textDecoration: "underline" }}>{shortHash(n.nftId)}</a> · {nftWhere(n, nftLedger)}</span>
+                    ? <span data-testid="bond-nft"><a href={nftLedger.explorer + "/nft/" + n.nftId} target="_blank" rel="noreferrer" style={{ color: T.ink, textDecoration: "underline" }}>{shortHash(n.nftId)}</a> · {nftWhere(n, nftLedger)}
+                      {n.anchor && n.mintTx && <> · <a href={nftLedger.explorer + "/transactions/" + n.mintTx} target="_blank" rel="noreferrer" style={{ color: T.ink, textDecoration: "underline" }}>fingerprints anchored</a></>}</span>
                     : n?.error ? "Not minted yet: " + n.error : "Being minted…"];
                 })(),
               ]} />
