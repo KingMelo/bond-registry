@@ -186,7 +186,9 @@ ok(n && !(await nftsOf(walletA.classicAddress)).some((l) => l.NFTokenID === lock
 // 8. Re-issue on request.
 const beforeBond = (await nftOf("KPII-0003-BD")).nftId;
 ok((await api("POST", "/api/issuer/nft/reissue", { issuer: "iss_kpii", ref: "KPII-0001-BD-A00001" })).status === 200, "re-issue on request");
-n = await until("re-issued", async () => { const x = await nftOf("KPII-0001-BD-A00001"); return x?.nftId && x.owner === minter && x.offerTo === walletA.classicAddress && x; });
+ok((await nftOf("KPII-0001-BD-A00001"))?.setting?.wallet === walletB.classicAddress, "the wallet on record followed the transferable NFT to B");
+n = await until("re-issued to the current holder", async () => { const x = await nftOf("KPII-0001-BD-A00001"); return x?.nftId && x.owner === minter && x.offerTo === walletB.classicAddress && x; });
+ok(!!n, "a re-issue is offered to the current holder (B), not the original wallet (A)");
 ok(n && (await nftOf("KPII-0003-BD")).nftId === beforeBond, "other NFTs are left alone");
 
 // 9. The public registry: the same NFTs, without the issuer's settings or errors.

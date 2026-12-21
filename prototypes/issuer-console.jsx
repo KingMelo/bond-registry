@@ -191,7 +191,8 @@ function NftPanel({ issuerId, a, bond, nft, ledger, flash }) {
       {!isBond && (
         <div className="mt-3">
           <Field label="Assignee's XRP wallet (optional)" value={wallet} onChange={setWallet} placeholder="r…" mono
-            hint="The NFT is offered to this wallet and the assignee accepts it there. Without one, the registry holds it for them." />
+            hint={"The NFT is offered to this wallet and the assignee accepts it there. Without one, the registry holds it for them."
+              + (transferable ? " When the holder sends it on, this follows it to the new wallet." : "")} />
           <label className="flex items-start gap-2 mb-3" style={{ fontSize: 14, color: T.ink, fontFamily: sans, cursor: "pointer" }}>
             <input type="checkbox" checked={transferable} onChange={(e) => setTransferable(e.target.checked)} style={{ marginTop: 3 }} />
             <span>Let the holder send it on themselves

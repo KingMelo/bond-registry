@@ -327,7 +327,15 @@ async function syncRef(w, bondId, ref, want, held) {
         row = null;
       } else if (next.owner) {
         await pool.query("update xrpl_nfts set owner = $2, offer_id = null, offer_to = null where id = $1", [row.id, next.owner]);
-        await deps.event(row.bond, row.ref, next.owner === row.offer_to ? "NFTAccepted" : "NFTTransferred", next.owner);
+        const moved = next.owner !== row.offer_to;
+        await deps.event(row.bond, row.ref, moved ? "NFTTransferred" : "NFTAccepted", next.owner);
+        // A transferable NFT sent on by its holder: the wallet on record follows it, so a re-issue
+        // goes to whoever holds it now. (A locked NFT can't be sent on.)
+        if (moved && row.transferable && next.owner !== w.classicAddress) {
+          await pool.query(`insert into xrpl_nft_refs (ref, transferable, wallet, updated_at, updated_by) values ($1, true, $2, now(), 'ledger')
+            on conflict (ref) do update set wallet = excluded.wallet, updated_at = now(), updated_by = 'ledger'`, [row.ref, next.owner]);
+          if (want) want.wallet = next.owner;
+        }
         row = { ...row, owner: next.owner, offer_id: null, offer_to: null };
       }
     }
