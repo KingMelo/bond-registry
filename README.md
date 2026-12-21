@@ -1,6 +1,6 @@
 # Bond Interest Registry
 
-A register of assigned interests in private bonds. No holder wallets and no tokens: each assignment is a line on the bond's record, updated as the signed paperwork happens. Any number of issuers can register their bonds; one public registry serves all of them.
+A register of assigned interests in private bonds. Each assignment is a line on the bond's record, updated as the signed paperwork happens. The register is the record; each approved bond and each assignment in effect also gets an NFT on the XRP Ledger as public, checkable proof of it (see [XRPL NFTs](#xrpl-nfts)). Assignees don't need a wallet. Any number of issuers can register their bonds; one public registry serves all of them.
 
 The register in Postgres is the only record. Polygon was retired in November 2026, before anything went live on it; the next ledger is Canton, for private contracts between the parties, and public notice stays with the UCC filings. See the [Canton design](https://claude.ai/artifact/WCxQLzY9Zx8MUep8tTVioe).
 
@@ -38,6 +38,19 @@ The server enforces all of this: an issuer's requests only reach bonds it owns, 
 Passkeys are generated in the issuer console, shown once, and stored only as a salted hash. The holder portal never receives passkeys, addresses or mail numbers. The server refuses any holder change outside the holder-initiated transitions and any save that breaks the units rule. Events are append-only in the database.
 
 **Amounts.** Every amount is stored as a whole number of cents and shown in dollars, so $9,428.87 is recorded exactly and the units rule never has to round. Amount boxes accept "$", commas and up to two decimal places. A register from before cents is converted once, on first start.
+
+## XRPL NFTs
+
+Off unless `XRPL_NFTS` is `testnet` or `mainnet` (set on every service; the issuer service does the minting). Each NFT is a snapshot of the register, and the register decides:
+
+- **One NFT per approved bond,** held by the registry's minting account, and **one per assignment in effect** (accepted, locked or pending redemption) for its amount. An offer not yet accepted, and a closed record, has none.
+- **Its URI** points to the public verify page with the amount it was minted for: `https://registry.omni-stance.com/assignee?id=<record>&amount=1700.00#verify`. One bond's NFTs share a taxon (from the bond ID). Every mint, burn, offer, acceptance and move is in the event log, by the `REGISTRY` actor.
+- **Every NFT is burnable by the registry** (defeasible). When an amount changes, a record closes (assigned out, redeemed, superseded, cancelled) or the issuer asks, the NFT is burned, and a new one is issued if the record is still in effect.
+- **Wallets are optional.** The registry holds an NFT until the issuer records the assignee's XRP wallet on the record (console, record sheet, "NFT on the XRP Ledger"); it is then offered to that wallet, and the assignee accepts it there: in any XRPL wallet, or with the Xaman link the console makes when Xaman is set up.
+- **Locked by default:** only the registry moves it (a new wallet on record burns it and offers a new one). The issuer can tick **Let the holder send it on themselves** per record; that NFT is re-issued as transferable, its holder can send it, and the console and verify page show where it went. The register still decides who holds the assignment.
+- The sync runs after each save and every two minutes (`XRPL_SYNC_MS`), over JSON-RPC (`XRPL_RPC_URL`; XRPL Labs' testnet node, or xrplcluster.com on mainnet). Mints are recorded before they're sent, so a restart never mints twice.
+- **Minting account:** `XRPL_NFT_SEED` on the issuer service. Required on mainnet, and it needs XRP for fees and the owner reserve. On testnet, if it isn't set, one is made, funded from the faucet and kept sealed in the database.
+- Tested by `e2e/xrpl-nfts-e2e.mjs` against the real XRPL testnet.
 
 ## Running locally
 

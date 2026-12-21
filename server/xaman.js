@@ -66,3 +66,13 @@ export async function kycApproved(account) {
     return typeof r.kycApproved === "boolean" ? r.kycApproved : null;
   } catch { return null; }
 }
+
+/** A transaction for someone to sign in Xaman and submit to the ledger (e.g. accepting an NFT offer). */
+export async function createPayload({ txjson, instruction, expireMinutes = 60, network }) {
+  const r = await call("payload", {
+    method: "POST",
+    body: { txjson, options: { submit: true, expire: expireMinutes, ...(network ? { force_network: network } : {}) }, custom_meta: { instruction } },
+  });
+  if (!r.uuid || !r.next?.always || !r.refs?.qr_png) throw new XamanError("Xaman's answer was incomplete.");
+  return { uuid: r.uuid, link: r.next.always, qrPng: r.refs.qr_png };
+}

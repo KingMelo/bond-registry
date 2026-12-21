@@ -18,6 +18,7 @@ import * as holderKeys from "./holder-keys.js";
 import * as extract from "./extract.js";
 import * as xaman from "./xaman.js";
 import * as wallets from "./wallets.js";
+import * as nfts from "./xrpl-nfts.js";
 
 const APP = ["issuer", "platform"].includes(process.env.APP) ? process.env.APP : "holder";
 const PORT = Number(process.env.PORT) || 3000;
@@ -73,6 +74,7 @@ async function migrate() {
       ${records.SCHEMA}
       ${canton.SCHEMA}
       ${extract.SCHEMA}
+      ${nfts.SCHEMA}
       create table if not exists bonds (id text primary key, data jsonb not null);
       create table if not exists assignments (
         id text primary key, bond text not null, data jsonb not null,
@@ -351,6 +353,12 @@ const version = async (c) => Number((await c.query("select version from meta whe
 const bump = (c) => c.query("update meta set version = version + 1 where k = 'v' returning version")
   .then((r) => Number(r.rows[0].version));
 
+// XRPL NFTs: the module records its mints, burns and offers in the event log, and bumps the
+// register's version so open pages pick them up.
+nfts.init({ pool, seal, unseal, bump: () => bump(pool),
+  event: (bond, id, ev, ref) => pool.query("insert into events (eid, bond, assignment, data) values ($1, $2, $3, $4)",
+    [crypto.randomUUID(), bond, id === "—" ? null : id, { bond, id, t: stampNow(), ev, actor: "REGISTRY", ref }]) });
+
 // Per-IP limit for anything that checks a secret.
 const hits = new Map();
 const limited = (key, max = 20) => {
@@ -450,6 +458,8 @@ async function readState(bondFilter, params) {
     }),
     events: events.rows.map((r) => ({ ...r.data, eid: r.eid })),
     responseDays: RESPONSE_DAYS,
+    ...(nfts.enabled ? { nfts: await nfts.listFor(pool, [...bonds.rows.map((r) => r.data.id), ...regs.rows.map((r) => r.data.id)], { withErrors: APP === "issuer" }),
+      nftLedger: { network: nfts.network, explorer: nfts.explorer, minter: await nfts.minterAddress(), xaman: APP === "issuer" && xaman.configured() } } : {}),
   };
 }
 
@@ -1667,6 +1677,9 @@ if (APP === "issuer") {
     // And a bond's prior instruments, when it's on Canton.
     if (canton.enabled) for (const b of bonds)
       await canton.syncBond(pool, b.id).catch((e) => console.error("Canton: prior instruments on", b.id, "-", e.message));
+    // XRPL NFTs follow in the background: minting takes a few seconds per ledger transaction.
+    if (nfts.enabled) for (const id of new Set([...bonds.map((b) => b.id), ...reg.map((a) => a.bond)]))
+      nfts.syncBond(id).catch((e) => console.error("XRPL: syncing", id, "-", e.message));
     res.json(nv);
   }));
 
@@ -1720,6 +1733,54 @@ if (APP === "issuer") {
       return { code };
     });
     res.json(out);
+  }));
+
+  // ---- XRPL NFTs: the issuer's choices for a record's NFT.
+  async function nftAccess(req) {
+    if (!nfts.enabled) throw new Reject(404, "XRPL NFTs aren't switched on for this registry.");
+    const { issuer, ref } = req.body || {};
+    const m = await membership(req, issuer);
+    if (m.status !== "approved") throw new Reject(403, "This issuer can't change anything right now.");
+    const rec = (await pool.query("select a.bond, a.data from assignments a join bonds b on b.id = a.bond where a.id = $1 and b.issuer_id = $2", [ref, m.id])).rows[0];
+    if (!rec) throw new Reject(404, "No such record for this issuer.");
+    return { m, rec };
+  }
+
+  // Whether the holder may send the NFT on themselves, and the assignee's XRP wallet it goes to.
+  app.post("/api/issuer/nft/settings", wrap(async (req, res) => {
+    const { m, rec } = await nftAccess(req);
+    const { transferable, wallet } = req.body || {};
+    const w = wallet == null || String(wallet).trim() === "" ? null : String(wallet).trim();
+    if (w && !nfts.addressOk(w)) throw new Reject(400, "That isn't an XRP Ledger address (r…).");
+    if (w && w === await nfts.minterAddress()) throw new Reject(400, "That's the registry's own minting account.");
+    await pool.query(`insert into xrpl_nft_refs (ref, transferable, wallet, updated_at, updated_by) values ($1, $2, $3, now(), $4)
+      on conflict (ref) do update set transferable = excluded.transferable, wallet = excluded.wallet, updated_at = now(), updated_by = excluded.updated_by`,
+      [rec.data.id, !!transferable, w, m.user.email]);
+    await bump(pool);
+    nfts.syncBond(rec.bond).catch((e) => console.error("XRPL: syncing", rec.bond, "-", e.message));
+    res.json({ ok: true });
+  }));
+
+  // Burns the record's NFT and issues a new one, to the wallet on record.
+  app.post("/api/issuer/nft/reissue", wrap(async (req, res) => {
+    const { rec } = await nftAccess(req);
+    try { await nfts.reissue(rec.data.id); } catch (e) { throw new Reject(502, e.message); }
+    nfts.syncBond(rec.bond).catch((e) => console.error("XRPL: syncing", rec.bond, "-", e.message));
+    res.json({ ok: true });
+  }));
+
+  // A Xaman request the issuer sends the assignee, to accept the NFT offered to their wallet.
+  app.post("/api/issuer/nft/accept-link", wrap(async (req, res) => {
+    const { rec } = await nftAccess(req);
+    if (!xaman.configured()) throw new Reject(404, "Xaman isn't set up on this site.");
+    const row = (await nfts.listFor(pool, [rec.data.id]))[0];
+    if (!row?.offerId) throw new Reject(409, "There's no open offer for this NFT yet.");
+    try {
+      const p = await xaman.createPayload({ txjson: { TransactionType: "NFTokenAcceptOffer", NFTokenSellOffer: row.offerId, Account: row.offerTo },
+        instruction: "Accept the NFT for assignment " + rec.data.id + " on the register.", expireMinutes: 60 * 24,
+        network: nfts.network === "mainnet" ? "MAINNET" : "TESTNET" });
+      res.json(p);
+    } catch (e) { throw new Reject(502, e.message); }
   }));
 
   app.post("/api/issuer/clear-lockout", wrap(async (req, res) => {
@@ -1947,5 +2008,6 @@ migrate()
       setTimeout(run, 5000);
       setInterval(run, Number(process.env.RESPONSE_CHECK_MS || 10 * 60_000));
     }
+    if (APP === "issuer") nfts.start();
   })
   .catch((e) => { console.error("Migration failed", e); process.exit(1); });

@@ -391,10 +391,24 @@ const ORIGIN_SAY = { Issuer: "Issued directly by the issuer", AssignOut: "Assign
   Replacement: "Replaces an earlier record" };
 const linkStyle = { color: T.ink, textDecoration: "underline", textUnderlineOffset: 2 };
 // "DeliveryReceiptRecorded" → "Delivery receipt recorded"
-const sayEvent = (ev) => String(ev || "").replace(/([a-z])([A-Z0-9])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase())
+const NFT_SAY = { NFTMinted: "NFT minted on the XRP Ledger", NFTBurned: "NFT burned", NFTOffered: "NFT offered to the assignee's wallet",
+  NFTAccepted: "NFT accepted into the assignee's wallet", NFTTransferred: "NFT sent on by its holder" };
+const sayEvent = (ev) => NFT_SAY[ev] || String(ev || "").replace(/([a-z])([A-Z0-9])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase())
   .replace(/ (\w)/g, (m) => m.toLowerCase()).replace(/ ucc/g, " UCC");
 
-function VerifyRegister({ reg, bonds = [], events = [], issuerOf }) {
+// An NFT on the XRP Ledger, as the verify page shows it: a link to the ledger, its amount, where it is.
+function nftRow(nfts, ledger, ref, amountNow) {
+  if (!ledger) return null;
+  const n = (nfts || []).find((x) => x.ref === ref);
+  if (!n?.nftId) return null;
+  const where = n.owner === ledger.minter ? (n.offerTo ? "held by the registry, offered to the assignee's wallet" : "held by the registry")
+    : "held by " + n.owner.slice(0, 6) + "…" + n.owner.slice(-4);
+  const label = ledger.network === "mainnet" ? "XRP Ledger NFT" : "XRP Ledger NFT (testnet)";
+  return [label, <span key="n"><a href={ledger.explorer + "/nft/" + n.nftId} target="_blank" rel="noreferrer" style={linkStyle}>{n.nftId.slice(0, 8) + "…" + n.nftId.slice(-6)}</a>
+    {" · for " + usd(n.units) + (amountNow != null && Number(amountNow) !== n.units ? " (being re-issued)" : "") + " · " + where}</span>];
+}
+
+function VerifyRegister({ reg, bonds = [], events = [], issuerOf, nfts = [], nftLedger = null }) {
   const start = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("id") || "" : "";
   const [q, setQ] = useState(start);
   const [err, setErr] = useState("");
@@ -484,6 +498,7 @@ function VerifyRegister({ reg, bonds = [], events = [], issuerOf }) {
               + (r.receiptMatches === true ? " · its tracking number matches the recorded mailing ✓" : r.receiptMatches === false ? " · its tracking number differs from the recorded mailing" : "") : "Not recorded"],
             r.noResponseAsOf && ["Response", "Offered; no authenticated response within the response period (recorded " + r.noResponseAsOf + ")"],
             ["Signed instrument fingerprint", shortHash(r.docHash)],
+            nftRow(nfts, nftLedger, r.id, r.units),
           ]} />
         </div>
       )}
@@ -500,6 +515,7 @@ function VerifyRegister({ reg, bonds = [], events = [], issuerOf }) {
             ["Left to assign", usd(b.unassigned)],
             ["Adds up to the total", b.reconciled ? "Yes ✓" : "No"],
             !r && ["Bond instrument fingerprint", shortHash(b.instrumentHash)],
+            !r && nftRow(nfts, nftLedger, b.id),
           ]} />
         </div>
       )}
@@ -605,7 +621,7 @@ export default function HolderPortal() {
       return { token: s.token, assertions };
     } finally { setSigning(false); }
   };
-  const { reg, setReg, bonds, events, setEvents, ready, error, reload, issuers, responseDays, stale } =
+  const { reg, setReg, bonds, events, setEvents, ready, error, reload, issuers, responseDays, stale, nfts, nftLedger } =
     useRegistry({ onNotice: (m) => flash(m), beforeCommit });
   // Every approved issuer shares this registry; each record names its issuer.
   const issuerOf = (rec) => {
@@ -1658,7 +1674,7 @@ export default function HolderPortal() {
         )}
 
         {/* ============ verify ============ */}
-        {tab === "verify" && <VerifyRegister reg={reg} bonds={bonds} events={events} issuerOf={issuerOf} />}
+        {tab === "verify" && <VerifyRegister reg={reg} bonds={bonds} events={events} issuerOf={issuerOf} nfts={nfts} nftLedger={nftLedger} />}
       </div>
 
       {signing && (

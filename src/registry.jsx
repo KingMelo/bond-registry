@@ -79,6 +79,10 @@ export const api = {
   walletProve: (id, signature) => call("POST", "/api/auth/wallet/prove", { id, signature }),
   wallets: () => call("GET", "/api/auth/wallets"),
   removeWallet: (id) => call("POST", "/api/auth/wallets/remove", { id }),
+  // XRPL NFTs (issuer console)
+  nftSettings: (issuer, ref, settings) => call("POST", "/api/issuer/nft/settings", { issuer, ref, ...settings }),
+  nftReissue: (issuer, ref) => call("POST", "/api/issuer/nft/reissue", { issuer, ref }),
+  nftAcceptLink: (issuer, ref) => call("POST", "/api/issuer/nft/accept-link", { issuer, ref }),
   // platform console
   summary: () => call("GET", "/api/platform/summary"),
   platformIssuers: () => call("GET", "/api/platform/issuers"),
@@ -100,7 +104,7 @@ export function useRegistry({ onNotice, issuer, beforeCommit } = {}) {
   const [events, setEvents] = useState([]);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
-  const [info, setInfo] = useState({ issuer: null, issuers: [], responseDays: 30 });
+  const [info, setInfo] = useState({ issuer: null, issuers: [], responseDays: 30, nfts: [], nftLedger: null });
   const scope = issuer ? "issuer=" + encodeURIComponent(issuer) : "";
   const stateUrl = (since) => "/api/state?" + [scope, since != null ? "since=" + since : ""].filter(Boolean).join("&");
 
@@ -125,7 +129,7 @@ export function useRegistry({ onNotice, issuer, beforeCommit } = {}) {
     };
     latest.current = { reg: s.reg, bonds: s.bonds, events: s.events };
     setReg(s.reg); setBonds(s.bonds); setEvents(s.events);
-    setInfo({ issuer: s.issuer || null, issuers: s.issuers || [], responseDays: s.responseDays || 30 });
+    setInfo({ issuer: s.issuer || null, issuers: s.issuers || [], responseDays: s.responseDays || 30, nfts: s.nfts || [], nftLedger: s.nftLedger || null });
   }, []);
 
   const reload = useCallback(async () => {
@@ -207,7 +211,7 @@ export function useRegistry({ onNotice, issuer, beforeCommit } = {}) {
   useEffect(() => onNewVersion(() => setStale(true)), []);
 
   return { reg, setReg, bonds, setBonds, events, setEvents, ready, error, reload, stale,
-    issuerInfo: info.issuer, issuers: info.issuers, responseDays: info.responseDays };
+    issuerInfo: info.issuer, issuers: info.issuers, responseDays: info.responseDays, nfts: info.nfts, nftLedger: info.nftLedger };
 }
 
 // The end of the response period: the date sent plus the response days, or null before mailing.
