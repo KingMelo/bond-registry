@@ -55,7 +55,7 @@ export async function setup() {
   if (!canSign) throw new LedgerError("Set HEDERA_OPERATOR_ID and HEDERA_OPERATOR_KEY on the issuer service to issue units on Hedera.");
   const opKey = keyOf(OPERATOR_KEY);
   client = (network === "mainnet" ? Client.forMainnet() : Client.forTestnet()).setOperator(AccountId.fromString(OPERATOR), opKey);
-  client.setDefaultMaxTransactionFee(new Hbar(20));
+  client.setDefaultMaxTransactionFee(new Hbar(100)); // a ceiling: a token creation costs about $1 in HBAR
   keys = { issuer: OPERATOR, opKey, vault: await loadVault(opKey) };
   for (const [k, v] of [["issuer", OPERATOR], ["vault", keys.vault]])
     await deps.pool.query("insert into xrpl_state (k, v) values ($1, $2) on conflict (k) do update set v = excluded.v", ["hedera_" + network + "_" + k, v]);
