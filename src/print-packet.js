@@ -62,11 +62,12 @@ export function packetHtml({ rec, code, link, bond, from, issuer, site = ASSIGNE
   ];
   const steps = [
     `Scan the QR code at the top right with your phone's camera, or go to <b>${esc(own)}</b>: your assignment's own page. Bookmark it.`,
-    `Enter the <b>transfer code</b> printed below. It works once.`,
+    code ? `Enter your transfer code: <span class="code">${esc(code)}</span>. It works once; after your passkey is set up it no longer opens anything.`
+      : `Enter the transfer code you were given. It works once.`,
     `Set up your passkey straight away when asked: your phone or computer (face, fingerprint or PIN), a password manager, or a security key such as a YubiKey. From then on it is how you sign in and approve every action.`,
     `Review the assignment and check the amount against the signed instrument in this mailing.`,
     `Record your delivery receipt: the certified mail number, the date you received this, and a copy of the receipt (USPS confirmation or signed return receipt).`,
-    `Accept the assignment, or reject it with a written reason of at least 255 characters. Either is confirmed with your passkey and recorded on the register.`,
+    `If you wish, accept the assignment, or reject it with a written reason of at least 255 characters. A response isn't required; either is confirmed with your passkey and recorded on the register.`,
   ];
   const letter = `
   <section class="page">
@@ -99,13 +100,6 @@ export function packetHtml({ rec, code, link, bond, from, issuer, site = ASSIGNE
     </table>
     <h2>What to do</h2>
     <ol>${steps.map((s) => `<li>${s}</li>`).join("")}</ol>
-    <div class="callout">
-      <b>Respond within ${esc(days)} days</b> of the date this was sent (the date on your certified mail receipt): accept or
-      reject, confirmed with your passkey. If no authenticated response is recorded by then, the register records only that
-      it was offered and not answered. It doesn't decide what that means for the assignment; that is a legal question.
-    </div>
-    ${code ? `<div class="codebox"><div class="label">Your transfer code · works once</div><div class="code">${esc(code)}</div>
-      <div class="small">Once your passkey is set up, this code no longer works: your page and your passkey are all you need.</div></div>` : ""}
     ${token ? `<h2>Your units on the ${esc(ledgerName)}</h2>
     <p>Your assignment is also <b>${esc(units.toLocaleString("en-US"))} units</b> of the bond's token on the ${esc(ledgerName)}: one unit per dollar${token?.tokenId ? `, token <span class="mono small">${esc(token.tokenId)}</span>` : ""}.
       The registry holds them for you until you name a wallet.</p>
@@ -114,7 +108,7 @@ export function packetHtml({ rec, code, link, bond, from, issuer, site = ASSIGNE
     <ul>
       <li>Anyone can check this assignment without signing in: choose <b>Verify</b> at ${esc(portal)} and enter the assignment ID.
         You can check your copy of the instrument there too.</li>
-      <li>Keep this letter private: the transfer code on it opens your assignment until your passkey is set up. After that it no longer works.</li>
+      <li>Keep this letter private: the transfer code on it opens your assignment until your passkey is set up.</li>
       <li>Nobody can reset or replace your passkey, not even ${esc(issuer)}: it is your control of this assignment. Use one that syncs to your account or password manager, or keep your security key safe.</li>
       <li>Once it's in effect you can assign portions onward from the same page, and record the UCC-3 for each.</li>
     </ul>
@@ -147,12 +141,10 @@ export function packetHtml({ rec, code, link, bond, from, issuer, site = ASSIGNE
   .entries th, .entries td { border: 1px solid #C9CDD2; padding: 1px 6px; text-align: left; vertical-align: top; }
   .entries th { width: 17%; font-weight: normal; color: #4A515B; background: #F4F5F3; }
   .mono { font-family: "Courier New", monospace; } .small { font-size: 8pt; word-break: break-all; }
-  .callout { margin: 6px 0; padding: 4px 8px; border-left: 3px solid #8A6A1C; background: #F6F0E0; font-size: 8.6pt; }
   .keep { margin-top: 4px; } .keep th { text-align: left; padding: 7px 8px 2px 0; font-weight: normal; color: #4A515B; white-space: nowrap; } .keep td { white-space: nowrap; padding-right: 6px; }
   .keep td { padding: 5px 6px 1px 0; } .keep td.blank { border-bottom: 1px solid #1B1F24; width: 34%; } .keep td.short { width: 18%; }
   footer { margin-top: 6px; font-family: Helvetica, Arial, sans-serif; font-size: 7.5pt; color: #6B7280; border-top: 1px solid #C9CDD2; padding-top: 3px; }
-  .codebox { margin: 6px 0; padding: 4px 10px; border: 2px solid #1B1F24; } .codebox .label { font-family: Helvetica, Arial, sans-serif; font-size: 8pt; text-transform: uppercase; letter-spacing: 0.12em; color: #8B2A26; }
-  .code { margin: 4px 0; padding: 4px 0; text-align: center; font-family: "Courier New", monospace; font-size: 18pt; letter-spacing: 0.12em; }
+  .code { font-family: "Courier New", monospace; font-weight: bold; font-size: 11pt; letter-spacing: 0.06em; color: #B3261E; white-space: nowrap; }
   @media screen { body { background: #E8EAEC; } .page { background: #fff; max-width: 8.5in; margin: 16px auto; padding: 0.7in 0.7in 1in; box-shadow: 0 1px 4px rgba(0,0,0,.15); } }
 </style></head><body>${letter}</body></html>`;
 }
