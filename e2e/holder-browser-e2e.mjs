@@ -80,6 +80,16 @@ await page.goto(H + "/assignee");
 }
 await page.getByLabel("Assignment ID").fill(A1);
 await page.getByRole("button", { name: "Continue" }).click();
+{
+  const box = page.getByLabel("Transfer code");
+  await box.pressSequentially(CODE.replace(/-/g, "").toLowerCase().slice(0, 9));
+  const typed = await box.inputValue();
+  await box.fill(""); await box.fill(" " + CODE.replace(/-/g, " ").toLowerCase() + "  ");
+  const pasted = await box.inputValue();
+  ok(typed === CODE.slice(0, 11) && pasted === CODE, "the code box puts the dashes in and capitalizes as you type or paste (" + typed + ", " + pasted + ")");
+  await box.fill("i0lo1");
+  ok(await box.inputValue() === "", "characters a code never holds (I, L, O, 0, 1) don't go in");
+}
 await page.getByLabel("Transfer code").fill(CODE);
 await shot("1-sign-in");
 await page.getByRole("button", { name: "Continue" }).click();

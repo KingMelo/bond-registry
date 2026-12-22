@@ -117,11 +117,21 @@ function Button({ children, onClick, variant = "solid", disabled, danger }) {
   );
 }
 
-function Field({ label, value, onChange, placeholder, mono, hint, type }) {
+/**
+ * A transfer code as it's typed or pasted: capitals, the dashes put in for them, and only the characters a
+ * code can hold (no I, L, O, 0 or 1, so nothing to mix up). Spaces, dashes and other stray characters fall away.
+ */
+export function formatTransferCode(v) {
+  const chars = String(v || "").toUpperCase().replace(/[^ABCDEFGHJKMNPQRSTUVWXYZ2-9]/g, "").slice(0, 16);
+  return (chars.match(/.{1,4}/g) || []).join("-");
+}
+
+function Field({ label, value, onChange, placeholder, mono, hint, type, code }) {
   return (
     <label className="mb-4" style={{ display: "block" }}>
       <Label>{label}</Label>
       <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} type={type || "text"}
+        {...(code ? { autoCapitalize: "characters", autoComplete: "off", autoCorrect: "off", spellCheck: false, "data-testid": "transfer-code" } : {})}
         style={{ width: "100%", fontFamily: sans, fontSize: 16,
           fontVariantNumeric: mono ? "tabular-nums" : "normal", letterSpacing: mono ? "0.04em" : "normal",
           color: T.ink, background: T.white, border: "1px solid " + T.rule, borderRadius: 2,
@@ -1358,7 +1368,7 @@ export default function HolderPortal() {
 
             {qStep?.mode === "code" && (
               <div>
-                <Field label="Transfer code" value={qKey} onChange={setQKey} placeholder="XXXX-XXXX-XXXX-XXXX" mono
+                <Field label="Transfer code" value={qKey} onChange={(v) => setQKey(formatTransferCode(v))} code placeholder="XXXX-XXXX-XXXX-XXXX" mono
                   hint="The one-time code printed on the letter that came with your instrument. You'll set up your passkey next." />
                 <Button onClick={signInWithCode}>Continue</Button>
               </div>
