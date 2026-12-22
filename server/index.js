@@ -228,6 +228,34 @@ async function migrate() {
       await c.query("update meta set version = version + 1 where k = 'v'");
       console.log(`Opened ${waiting.length} records that were waiting on the issuer`);
     }
+    // The test records are removed once, at the owner's request: every assignment record with its
+    // history, signatures, access codes, extracts and wallet settings. Each bond keeps its total,
+    // all of it unassigned again (less any prior instruments). Units on a ledger for these records
+    // are taken back by the next token sync, which finds no record that wants them.
+    if (!(await c.query("select 1 from meta where k = 'purge_records_v1'")).rows.length) {
+      const ids = (await c.query("select id from assignments order by id")).rows.map((r) => r.id);
+      if (ids.length) {
+        await c.query("begin");
+        const like = ids.map((i) => i + "~%");
+        await c.query("alter table events disable trigger events_no_change");
+        await c.query("delete from events where assignment = any($1)", [ids]);
+        await c.query("alter table events enable trigger events_no_change");
+        await c.query("delete from holder_signatures where assignment = any($1) or signer = any($1)", [ids]);
+        await c.query("delete from credentials where id = any($1) or id like any($2)", [ids, like]);
+        await c.query("delete from sealed_codes where id = any($1)", [ids]);
+        await c.query("delete from extracts where record = any($1)", [ids]);
+        await c.query("delete from xrpl_nft_refs where ref = any($1)", [ids]);
+        await c.query("delete from canton_holders where record = any($1)", [ids]);
+        await c.query("delete from assignments where id = any($1)", [ids]);
+        await c.query(`update bonds set rev = rev + 1, data = data || jsonb_build_object('redeemed', 0,
+          'unassigned', (data->>'total')::numeric - coalesce((select sum((p->>'units')::numeric)
+            from jsonb_array_elements(coalesce(data->'prior', '[]'::jsonb)) p where coalesce((p->>'reversed')::boolean, false) = false), 0))`);
+        await c.query("update meta set version = version + 1 where k = 'v'");
+        await c.query("insert into meta (k, version) values ('purge_records_v1', 1)");
+        await c.query("commit");
+        console.log(`Removed ${ids.length} test records: ${ids.join(", ")}`);
+      } else await c.query("insert into meta (k, version) values ('purge_records_v1', 1)");
+    }
     const n = (await c.query(`select (select count(*) from issuers)::int as issuers, (select count(*) from bonds)::int as bonds,
       (select count(*) from assignments)::int as records, (select count(*) from users)::int as users`)).rows[0];
     console.log(`Register: ${n.issuers} issuers, ${n.bonds} bonds, ${n.records} records, ${n.users} users`);
@@ -246,6 +274,7 @@ async function insertIssuers(c) {
 
 // SEED_SAMPLE=0 starts an empty register: no sample issuer, bonds or holders.
 async function seed(c, version) {
+  await c.query("insert into meta (k, version) values ('purge_records_v1', 1) on conflict (k) do nothing"); // a new register has no test records to remove
   if (process.env.SEED_SAMPLE === "0") {
     await c.query("insert into meta (k, version) values ('v', $1)", [version]);
     return;
