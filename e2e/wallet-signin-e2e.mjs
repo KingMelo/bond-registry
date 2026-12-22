@@ -79,7 +79,7 @@ execSync(`psql -h 127.0.0.1 -p 54329 -U postgres -q -c "drop database if exists 
 const procs = [];
 process.on("exit", () => procs.forEach((c) => c.kill()));
 await new Promise((res, rej) => {
-  const c = spawn("node", ["server/index.js"], { cwd: ROOT, env: { ...process.env, APP: "issuer", PORT: "5012", DATABASE_URL: DB, SEED_SAMPLE: "0",
+  const c = spawn("node", ["server/index.js"], { cwd: ROOT, env: { ...process.env, APP: "issuer", PORT: "5012", EXTRA_WALLETS: "stellar,hedera", DATABASE_URL: DB, SEED_SAMPLE: "0",
     ADMIN_SETUP_CODE: "setup-123", PASSKEY_PEPPER: "x", XAMAN_API_URL: `http://127.0.0.1:${XPORT}/api/v1/platform`, XAMAN_API_KEY: "k", XAMAN_API_SECRET: "s",
     HEDERA_MIRROR_URL: `http://127.0.0.1:${XPORT}/mirror`, WALLETCONNECT_PROJECT_ID: "test-project", WALLET_REQUESTS_PER_MINUTE: "500",
     NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" } });

@@ -65,6 +65,8 @@ Off unless `XRPL_NFTS` is `testnet` or `mainnet` (set on every service; the issu
 
 ## Bond units (the token is what holders own)
 
+**Set aside for now: Stellar and Hedera.** Production runs on the XRP Ledger and Xaman only. The Stellar and Hedera code stays in place: turn it back on with `STELLAR_NFTS` / `HEDERA_NFTS`, and wallet sign-in with `EXTRA_WALLETS=stellar,hedera`.
+
 Off unless `TOKEN_MODEL=units` (set on every service). It replaces the per-record NFTs: the ledgers are the ones switched on with `XRPL_NFTS`, `STELLAR_NFTS` and `HEDERA_NFTS`. The register organizes the tokens and is where holders get access back; the holders own and trade the units.
 
 - **One token per bond on each ledger, one unit per dollar:** an XRP Ledger MPT (whole units, lockable, clawback), a Stellar asset (`BU` + 10 characters, from the clawback-enabled issuing account; `display_decimals=0` in stellar.toml) and a Hedera HTS fungible token (0 decimals; the registry's operator account is the treasury and holds the supply, wipe, freeze and admin keys). Creating each anchors the bond's fingerprints (XRPL memo, Stellar memo hash, Hedera token memo).

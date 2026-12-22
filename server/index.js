@@ -1550,10 +1550,12 @@ if (APP === "issuer") {
     throw e;
   };
   // What the browser needs to start a wallet: which networks are on, and Hedera's WalletConnect project.
+  // Stellar and Hedera sign-in are set aside for now: on only when EXTRA_WALLETS names them ("stellar,hedera").
+  const EXTRA_WALLETS = String(process.env.EXTRA_WALLETS || "").toLowerCase().split(",").map((x) => x.trim());
   const walletOptions = () => ({
     xaman: xaman.configured(),
-    stellar: { network: wallets.STELLAR.name, passphrase: wallets.STELLAR.passphrase },
-    hedera: process.env.WALLETCONNECT_PROJECT_ID ? { network: wallets.HEDERA.name, chain: wallets.HEDERA.chain, projectId: process.env.WALLETCONNECT_PROJECT_ID } : null,
+    stellar: EXTRA_WALLETS.includes("stellar") ? { network: wallets.STELLAR.name, passphrase: wallets.STELLAR.passphrase } : null,
+    hedera: EXTRA_WALLETS.includes("hedera") && process.env.WALLETCONNECT_PROJECT_ID ? { network: wallets.HEDERA.name, chain: wallets.HEDERA.chain, projectId: process.env.WALLETCONNECT_PROJECT_ID } : null,
   });
 
   // This browser's open request, unused and unexpired.
@@ -1652,6 +1654,7 @@ if (APP === "issuer") {
     const network = String(req.body?.network || "");
     const address = String(req.body?.address || "").trim();
     if (!["stellar", "hedera"].includes(network)) throw new Reject(400, "Choose Stellar or Hedera.");
+    if (!EXTRA_WALLETS.includes(network)) throw new Reject(404, "Sign-in with " + (network === "stellar" ? "Stellar" : "Hedera") + " wallets is off on this site. Use Xaman.");
     if (network === "hedera" && !process.env.WALLETCONNECT_PROJECT_ID) throw new Reject(503, "Hedera wallets aren't set up on this site yet.");
     const u = purpose === "connect" ? await needUser(req) : null;
     const id = newId("wrq");

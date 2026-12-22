@@ -179,7 +179,7 @@ function WalletButtons({ purpose, opts, onDone, labels }) {
   return (
     <div className="space-y-2">
       {opts.xaman && <XamanRequest purpose={purpose} label={labels.xrpl} onDone={onDone} />}
-      <WalletProof network="stellar" purpose={purpose} opts={opts.stellar} label={labels.stellar} onDone={onDone} />
+      {opts.stellar && <WalletProof network="stellar" purpose={purpose} opts={opts.stellar} label={labels.stellar} onDone={onDone} />}
       {opts.hedera && <WalletProof network="hedera" purpose={purpose} opts={opts.hedera} label={labels.hedera} onDone={onDone} />}
     </div>
   );
@@ -204,8 +204,8 @@ function WalletsPanel({ me }) {
     <div data-testid="wallets-panel">
       <Heading>Sign in with a wallet</Heading>
       <Lede>
-        Connect your wallets to {me.user.email}: Xaman for XRP, a Stellar wallet for XLM (Freighter, xBull,
-        Lobstr) and a Hedera wallet for HBAR (HashPack, Blade, Kabila). Any of them then signs you in to this
+        Connect your wallets to {me.user.email}: Xaman for XRP{data?.stellar ? ", a Stellar wallet for XLM (Freighter, xBull, Lobstr)" : ""}
+        {data?.hedera ? " and a Hedera wallet for HBAR (HashPack, Blade, Kabila)" : ""}. A connected wallet then signs you in to this
         console instead of your password, which keeps working too. Signing in costs nothing and sends no transaction.
       </Lede>
       {data && data.wallets.length > 0 && (
@@ -234,7 +234,6 @@ function WalletsPanel({ me }) {
         <>
           <WalletButtons purpose="connect" opts={data} onDone={connected}
             labels={{ xrpl: "Connect Xaman (XRP)", stellar: "Connect a Stellar wallet (XLM)", hedera: "Connect a Hedera wallet (HBAR)" }} />
-          {!data.hedera && <div className="mt-3"><Note>Hedera wallets aren't set up on this site yet.</Note></div>}
         </>
       )}
     </div>
