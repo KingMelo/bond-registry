@@ -50,6 +50,7 @@ export const api = {
   signIn: (id, passkey) => call("POST", "/api/holder/signin", { id, passkey }),
   holderPrepare: (body) => call("POST", "/api/holder/prepare", body),
   holderStart: (id, link) => call("POST", "/api/holder/start", link ? { link } : { id }),
+  deleteRecord: (issuer, id) => call("POST", "/api/issuer/record/delete", { issuer, id }),
   recordLink: (issuer, id) => call("POST", "/api/issuer/record-link", { issuer, id }),
   signInPasskey: (body) => call("POST", "/api/holder/signin-passkey", body),
   holderMine: (token) => call("POST", "/api/holder/mine", { token }),

@@ -1373,6 +1373,25 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
             )}
 
 
+            {["Issuer", "AssignOut"].includes(a.origin) && ["Issued", "Cancelled", "Rejected"].includes(a.status) && !a.receiptRef && !a.receivedOn
+              && !reg.some((x) => x.parent === a.id) && (
+              <div className="mt-5" data-testid="delete-record">
+                <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 8 }}>Delete this assignment</div>
+                <Note>
+                  No delivery receipt is on record, so {a.id} can still be deleted: the record, its transfer code, link and history go,
+                  {TERMINAL.includes(a.status) ? " (its amount already went back)" : " and " + usd(a.units) + " goes back to " + (a.origin === "AssignOut" ? a.parent : "the bond")}.
+                  The bond's log keeps a line saying it was deleted. This can't be undone.
+                </Note>
+                <div className="mt-3">
+                  <Button variant="quiet" danger onClick={async () => {
+                    if (!window.confirm("Delete " + a.id + " for good? It can't be undone.")) return;
+                    try { await api.deleteRecord(issuerId, a.id); await reload(); } catch (e) { return flash(e.message); }
+                    done(a.id + " is deleted.");
+                  }}>Delete {a.id}</Button>
+                </div>
+              </div>
+            )}
+
             {a.status === "Accepted" && (
               <div className="mt-5">
                 <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 8 }}>Record redemption</div>

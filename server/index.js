@@ -1919,6 +1919,55 @@ if (APP === "issuer") {
     res.json({ ok: true });
   }));
 
+  // Deleting a partial assignment, while no delivery receipt is on record: the record and everything
+  // kept for it go, and its amount goes back where it came from (the bond, or the assignor's record).
+  // The bond's log keeps one line saying it was deleted. Units on a ledger are taken back by the next sync.
+  const DELETABLE = ["Issued", "Cancelled", "Rejected"];
+  app.post("/api/issuer/record/delete", wrap(async (req, res) => {
+    const m = await recordAccess(req);
+    if (m.status !== "approved") throw new Reject(403, "This issuer can't change anything right now.");
+    const id = String(req.body?.id || "");
+    const bond = await tx(async (c) => {
+      const row = (await c.query("select bond, data from assignments where id = $1 for update", [id])).rows[0];
+      if (!row) throw new Reject(404, "No such record.");
+      const a = row.data;
+      if (a.receiptRef || a.receivedOn || a.receiptDoc) throw new Reject(409, "The assignee has recorded their delivery receipt for " + id + ", so it can't be deleted. Cancel it instead.");
+      if (!["Issuer", "AssignOut"].includes(a.origin)) throw new Reject(409, "Only an assignment the issuer made, or an assign-out, can be deleted; " + id + " came from " + (a.origin === "LedgerTransfer" ? "a transfer on the ledger." : "a replacement."));
+      if (!DELETABLE.includes(a.status)) throw new Reject(409, id + " is " + a.status.toLowerCase() + "; only one that hasn't taken effect can be deleted.");
+      const kids = (await c.query("select id from assignments where data->>'parent' = $1", [id])).rows.map((r) => r.id);
+      if (kids.length) throw new Reject(409, id + " has assign-outs (" + kids.join(", ") + "); delete those first.");
+      // A live record's amount goes back; a cancelled or rejected one's already has.
+      const units = TERMINAL.includes(a.status) ? 0 : Number(a.units);
+      if (units && a.origin === "AssignOut") {
+        const p = (await c.query("select data from assignments where id = $1 for update", [a.parent])).rows[0];
+        if (!p) throw new Reject(409, "The assignor's record " + a.parent + " isn't on the register.");
+        await c.query("update assignments set rev = rev + 1, data = jsonb_set(data, '{units}', to_jsonb((data->>'units')::numeric + $2)) where id = $1", [a.parent, units]);
+      } else if (units) {
+        await c.query("update bonds set rev = rev + 1, data = jsonb_set(data, '{unassigned}', to_jsonb((data->>'unassigned')::numeric + $2)) where id = $1", [row.bond, units]);
+      }
+      const like = [id + "~%"];
+      await c.query("alter table events disable trigger events_no_change");
+      await c.query("delete from events where assignment = $1 or assignment like any($2)", [id, like]);
+      await c.query("alter table events enable trigger events_no_change");
+      await c.query("delete from holder_signatures where assignment = $1 or signer = $1 or signer like any($2)", [id, like]);
+      await c.query("delete from credentials where id = $1 or id like any($2)", [id, like]);
+      await c.query("delete from sealed_codes where id = $1 or id like any($2)", [id, like]);
+      await c.query("delete from record_links where record = $1 or record like any($2)", [id, like]);
+      await c.query("delete from extracts where record = $1", [id]);
+      await c.query("delete from xrpl_nft_refs where ref = $1", [id]);
+      await c.query("delete from canton_holders where record = $1 or record like any($2)", [id, like]);
+      await c.query("delete from assignments where id = $1", [id]);
+      await c.query("insert into events (eid, bond, assignment, data) values ($1, $2, '—', $3)", [crypto.randomUUID(), row.bond,
+        { bond: row.bond, id: "—", t: stampNow(), ev: "AssignmentDeleted", actor: m.user.name + " for " + m.legal_name,
+          ref: id + (units ? ", " + (units / 100).toLocaleString("en-US", { style: "currency", currency: "USD" }) + " back to " + (a.origin === "AssignOut" ? a.parent : "the bond") : "") + "; no delivery receipt was recorded" }]);
+      if (nfts.enabled) await nfts.requestSync(c, row.bond);
+      await bump(c);
+      return row.bond;
+    });
+    if (nfts.enabled) nfts.syncBond(bond).catch((e) => console.error("NFTs: syncing", bond, "-", e.message));
+    res.json({ ok: true });
+  }));
+
   // A certified extract of one of the issuer's records, to print.
   app.post("/api/issuer/extract", wrap(async (req, res) => {
     const m = await recordAccess(req);
