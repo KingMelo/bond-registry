@@ -530,6 +530,12 @@ export default function IssuerApp() {
   const header = (
     <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 2, lineHeight: 1.5 }}>
       <span style={{ color: T.ink }}>{issuer ? issuer.legalName : me.user.email}</span>
+      {issuer?.role === "owner" && <>{" "}<TextLink onClick={async () => {
+        const name = window.prompt("The issuer's legal name, as it appears on mailing packets, extracts and the register:", issuer.legalName);
+        if (name == null || name.trim() === issuer.legalName) return;
+        if (!window.confirm("Change the legal name to \"" + name.trim() + "\"? Packets and extracts printed from now on use it, and each bond's history records the change.")) return;
+        try { await api.setLegalName(issuer.id, name); await loadMe(); } catch (e) { window.alert(e.message); }
+      }}><span style={{ fontSize: 12 }} data-testid="edit-legal-name">(edit)</span></TextLink></>}
       {issuer && issuer.status !== "approved" && <span> · {STATUS_LABEL[issuer.status].toLowerCase()}</span>}
       <span style={{ display: "block" }}>
         {me.user.name}

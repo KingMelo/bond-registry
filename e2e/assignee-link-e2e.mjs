@@ -115,6 +115,14 @@ ok(!/units on the/.test(plain), "without tokens switched on, the letter leaves t
 await call(I, "POST", "/api/auth/name", { name: "  King-Joseph:   Penson II " });
 ok((await call(I, "GET", "/api/auth/me")).user.name === "King-Joseph: Penson II", "you can set your name as it appears on mailings");
 await call(I, "POST", "/api/auth/name", { name: "Owner" });
+{
+  const before = (await st()).issuer.legalName;
+  await call(I, "POST", "/api/issuer/legal-name", { issuer: issuerId, legalName: "  The Penson   Trust/Estate " });
+  const after = await st();
+  ok(after.issuer.legalName === "The Penson Trust/Estate", "the owner can change the issuer's legal name");
+  ok(after.events.some((e) => e.ev === "IssuerRenamed" && e.ref === before + " → The Penson Trust/Estate"), "and the bond's history records it");
+  ok(/legal name/.test(await call(I, "POST", "/api/issuer/legal-name", { issuer: issuerId, legalName: "x" }).then(() => "", (e) => e.message)), "a blank or one-letter name is refused");
+}
 const me = (await st()).issuer;
 ok(me.signedInAs === "Owner", "the console knows who is signed in, for the packet's Sent by line");
 const signed = packetHtml({ rec: (await st()).reg[0], code: CODE, link: token, bond: (await st()).bonds[0], from: "Penson Trust", sentBy: me.signedInAs + " for Penson Trust", issuer: "Penson Trust", site: H });

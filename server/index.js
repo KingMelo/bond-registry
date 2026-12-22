@@ -1795,6 +1795,25 @@ if (APP === "issuer") {
     res.json({ code, expiresInDays: INVITE_DAYS });
   }));
 
+  // The issuer's legal name: by its owner. Shown on mailing packets, extracts and the token's details;
+  // each of its bonds' history records the change.
+  app.post("/api/issuer/legal-name", wrap(async (req, res) => {
+    const m = await membership(req, req.body?.issuer);
+    if (m.role !== "owner") throw new Reject(403, "Only the issuer's owner can change its legal name.");
+    const name = String(req.body?.legalName || "").replace(/\s+/g, " ").trim();
+    if (name.length < 2 || name.length > 200) throw new Reject(400, "Enter the issuer's legal name (2 to 200 characters).");
+    if (name === m.legal_name) return res.json({ ok: true, legalName: name });
+    await tx(async (c) => {
+      await c.query("update issuers set legal_name = $2 where id = $1", [m.id, name]);
+      const bonds = (await c.query("select id from bonds where issuer_id = $1", [m.id])).rows;
+      for (const b of bonds)
+        await c.query("insert into events (eid, bond, assignment, data) values ($1, $2, $3, $4)", [crypto.randomUUID(), b.id, null,
+          { bond: b.id, id: "—", t: stampNow(), ev: "IssuerRenamed", actor: m.user.name, ref: m.legal_name + " → " + name }]);
+      await bump(c);
+    });
+    res.json({ ok: true, legalName: name });
+  }));
+
   /* ---- the register, scoped to one issuer ---- */
 
   app.get("/api/state", wrap(async (req, res) => {
