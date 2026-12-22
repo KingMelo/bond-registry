@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { nextIssuedId } from "../src/registry.jsx";
-import { printPacket, assigneeLink, ASSIGNEE_SITE } from "../src/print-packet.js";
+import { printPacket, assigneeLink, ASSIGNEE_SITE, packetToken } from "../src/print-packet.js";
 import { openExtract } from "../src/registry.jsx";
 import { useRegistry, api, today, stamp, newEid, generatePasskey, Loading, parseUnits, dollars, shortHash, responseDeadline } from "../src/registry.jsx";
 
@@ -973,7 +973,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
 
             <div className="mt-4">
               <Note kind="caution">
-                After issuing: mail the signed instrument and the sealed transfer code together
+                After issuing: mail the signed instrument and the printed packet (with the transfer code) together
                 in one certified mailing and record its tracking number. If the UCC-3 isn't filed yet,
                 record it on the assignment once it is.
               </Note>
@@ -1217,8 +1217,8 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
             {sheet.passkey}
           </div>
           <Note kind="warn">
-            Print the mailing packet: the instruction letter with this assignment's entries, and this code on its own
-            page to seal in its own envelope. Send both in the same certified mailing as the signed instrument. You can
+            Print the mailing packet: one letter with this assignment's entries, its link and QR code, this transfer code
+            and how to take its units on the ledger. Send it in the same certified mailing as the signed instrument. You can
             show the code and print the packet again from the record until the assignee uses it.
           </Note>
           <div className="mt-4 space-y-3">
@@ -1226,7 +1226,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
               const rec = sheet.rec || reg.find((x) => x.id === sheet.id);
               if (!rec) return flash("Open the record to print its packet.");
               if (!links[sheet.id]) return flash("Getting the assignee's link; try again in a moment.");
-              try { printPacket({ rec, code: sheet.passkey, link: links[sheet.id], bond: bonds.find((b) => b.id === rec.bond),
+              try { printPacket({ rec, code: sheet.passkey, link: links[sheet.id], token: packetToken(nfts, nftLedger, rec.bond), bond: bonds.find((b) => b.id === rec.bond),
                 from: rec.origin === "AssignOut" ? rec.assignor : issuerName, issuer: issuerName, days: responseDays }); } catch (e) { flash(e.message); }
             }}>Print mailing packet</Button>
             <Button variant="quiet" onClick={() => setSheet(null)}>Done</Button>
@@ -1348,8 +1348,8 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                 <Note>
                   {a.party} opens this assignment at its own link (below) with this transfer code, then
                   accepts or rejects it with their passkey. The code works once;
-                  it's available here until they use it. The mailing packet is the instruction letter, with this
-                  assignment's entries filled in, and the code on its own page to seal in its own envelope.
+                  it's available here until they use it. The mailing packet is one letter with everything they need:
+                  this assignment's entries, its link and QR code, the transfer code, and how to take its units.
                   {isChild ? " " + a.assignor + " mails it with the signed instrument." : " Mail it with the signed instrument."}
                 </Note>
                 <div className="mt-3">
@@ -1358,7 +1358,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                       <div className="px-3 py-3 text-center" style={{ border: "2px solid " + T.ink, borderRadius: 2, background: T.white,
                         fontSize: 22, letterSpacing: "0.08em", color: T.ink, fontVariantNumeric: "tabular-nums", userSelect: "all" }}>{shownCodes[a.id]}</div>
                       <div className="mt-3">
-                        <Button onClick={() => { try { printPacket({ rec: a, code: shownCodes[a.id], link: links[a.id], bond: bonds.find((b) => b.id === a.bond),
+                        <Button onClick={() => { try { printPacket({ rec: a, code: shownCodes[a.id], link: links[a.id], token: packetToken(nfts, nftLedger, a.bond), bond: bonds.find((b) => b.id === a.bond),
                           from: isChild ? a.assignor : issuerName, issuer: issuerName, days: responseDays }); } catch (e) { flash(e.message); } }}>
                           Print mailing packet
                         </Button>
@@ -1437,7 +1437,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                 <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 8 }}>Delivery receipt</div>
                 <Field label="Certified mail number" value={iMail} onChange={setIMail}
                   placeholder="9407 1000 0000 0000 0000 00" mono
-                  hint="One mailing: the signed instrument and the sealed transfer code." />
+                  hint="One mailing: the signed instrument and the printed packet with the transfer code." />
                 <Field label="Date sent" type="date" value={iMailOn} onChange={setIMailOn}
                   hint={a.party + " has 30 days from this date to accept or reject. If no authenticated response comes, the register records only that."} />
                 <FileHash label="Certified mail receipt (optional)" value={iMailDoc} onChange={setIMailDoc}

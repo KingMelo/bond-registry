@@ -162,8 +162,8 @@ let QR_LINK = ""; // the assignment's own link, as the packet prints it
   await pop.waitForLoadState();
   const txt = await pop.locator("body").innerText();
   ok(txt.includes(child.id) && txt.includes("$10.40") && txt.includes("Company D, LLC") && txt.includes(TRANSFER)
-    && /\/assignee/.test(txt) && /255 characters/.test(txt) && /30 days/.test(txt) && (await pop.locator("section.page").count()) === 2,
-    "the mailing packet prints the letter with the entries and instructions, and the code on its own page");
+    && /\/assignee/.test(txt) && /255 characters/.test(txt) && /30 days/.test(txt) && (await pop.locator("section.page").count()) === 1,
+    "the mailing packet prints one letter with the entries, instructions and the code");
   ok(await pop.locator("header .qr svg").count() === 1 && /Your assignment's page/.test(txt), "the letter has a QR code under the date");
   QR_LINK = (txt.match(/https?:\/\/\S+\/assignee\/[a-z2-9]{20}/) || [""])[0];
   ok(!!QR_LINK && !QR_LINK.includes(child.id), "the letter prints the assignment's own link, not its number: " + QR_LINK);

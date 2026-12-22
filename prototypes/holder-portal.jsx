@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { createDeviceKey, signWithDevice, passkeysAvailable } from "../src/passkey.js";
 import { nextChildId } from "../src/registry.jsx";
 import { CantonSetup, CantonKeys, CantonAsk, CantonRecord, signWaiting } from "./canton-keys-ui.jsx";
-import { printPacket } from "../src/print-packet.js";
+import { printPacket, packetToken } from "../src/print-packet.js";
 import { openExtract } from "../src/registry.jsx";
 import { useRegistry, api, today, stamp, newEid, Loading, parseUnits, dollars, shortHash, responseDeadline } from "../src/registry.jsx";
 
@@ -238,7 +238,7 @@ function MailingRow({ rec, onSave, onAttach }) {
       {!attach && (
         <>
           <Field label="Certified mail number" value={num} onChange={(v) => { setNum(v); setErr(""); }} placeholder="9407 1000 0000 0000 0000 00" mono
-            hint="The one mailing with the signed instrument and the sealed transfer code." />
+            hint="The one mailing with the signed instrument and the printed packet." />
           <Field label="Date sent" type="date" value={on} onChange={(v) => { setOn(v); setErr(""); }}
             hint={rec.party + " has 30 days from this date to accept or reject. If no authenticated response comes, the register records only that."} />
         </>
@@ -933,10 +933,10 @@ export default function HolderPortal() {
   const [childCode, setChildCode] = useState(null); // { code } | { error } | null while waiting
   // The same, from the list of assign-outs: for when the assignor left that screen before it showed.
   const [listCodes, setListCodes] = useState({});
-  // The mailing packet for an assign-out this assignee made: the instruction letter and the code page.
+  // The mailing packet for an assign-out this assignee made: one letter with everything, the code included.
   function printFor(c, code, link) {
     try {
-      printPacket({ rec: c, code, link, bond: bonds.find((b) => b.id === c.bond), from: open?.party || c.assignor,
+      printPacket({ rec: c, code, link, token: packetToken(nfts, nftLedger, c.bond), bond: bonds.find((b) => b.id === c.bond), from: open?.party || c.assignor,
         issuer: issuerOf(c), site: window.location.origin, days: responseDays });
     } catch (e) { flash(e.message); }
   }
@@ -1321,7 +1321,7 @@ export default function HolderPortal() {
             {qStep?.mode === "code" && (
               <div>
                 <Field label="Transfer code" value={qKey} onChange={setQKey} placeholder="XXXX-XXXX-XXXX-XXXX" mono
-                  hint="The one-time code in the sealed envelope with your instrument. You'll set up your passkey next." />
+                  hint="The one-time code printed on the letter that came with your instrument. You'll set up your passkey next." />
                 <Button onClick={signInWithCode}>Continue</Button>
               </div>
             )}
@@ -1349,7 +1349,7 @@ export default function HolderPortal() {
 
             <div className="mt-6">
               <Note>
-                Your transfer code comes in a sealed envelope inside the certified mailing with your
+                Your transfer code is printed on the letter in the certified mailing with your
                 instrument. Nothing from the registry will ever email you one or ask for it.
               </Note>
             </div>
@@ -1663,8 +1663,8 @@ export default function HolderPortal() {
             {liveChildren.length === 0 && (
               <div className="px-3 py-4" style={{ border: "1px solid " + T.rule, borderRadius: 2,
                 fontSize: 14, color: T.inkSoft, lineHeight: 1.6 }}>
-                None yet. When you assign out, you mail the signed instrument and the sealed transfer
-                code to the assignee in one certified mailing, then record its number and date here.
+                None yet. When you assign out, you mail the signed instrument and the printed packet,
+                with its transfer code, to the assignee in one certified mailing, then record its number and date here.
               </div>
             )}
             {liveChildren.map((c) => (
@@ -1812,10 +1812,10 @@ export default function HolderPortal() {
                   </div>
                   <div className="mb-3"><Button onClick={() => printFor({ ...childIssued, ...(reg.find((x) => x.id === childIssued.id) || {}), address: childIssued.address }, childCode.code, childCode.link)}>Print mailing packet</Button></div>
                   <Note kind="warn">
-                    <strong style={{ fontWeight: 600 }}>Keep it private.</strong> Print the mailing packet: the instruction letter, and
-                    this code on its own page to seal in its own envelope. Send both with your signed instrument to {childIssued.party} in one certified
-                    mailing, then record its delivery receipt below. {childIssued.party} signs in at Assignee access with
-                    the assignment ID and this code, sets up their passkey, then accepts or rejects it. It works once:
+                    <strong style={{ fontWeight: 600 }}>Keep it private.</strong> Print the mailing packet: one letter with the
+                    assignment's entries, its own link and this code. Send it with your signed instrument to {childIssued.party} in one certified
+                    mailing, then record its delivery receipt below. {childIssued.party} opens the link on the letter, enters
+                    this code, sets up their passkey, then accepts or rejects it. It works once:
                     their passkey replaces it. Until then you can show it again from your record.
                   </Note>
                   {(() => { const cur = reg.find((x) => x.id === childIssued.id) || childIssued;

@@ -1,6 +1,6 @@
 // Browser end-to-end: an assignment's own link, /assignee/<random token>. It opens that assignment's
 // sign-in: the transfer code from the printout the first time, the passkey after. The record number
-// or a made-up token opens nothing. The letter carries the link; the code stays on the sealed page.
+// or a made-up token opens nothing. The printout is one letter with the link, its QR code and the code.
 //
 // Needs Postgres on 127.0.0.1:54329 and the apps built (npm run build). Run from the repo root:
 //   node e2e/assignee-link-e2e.mjs [screenshot-dir]
@@ -102,11 +102,16 @@ await pw.goto(H + "/assignee/" + "a".repeat(20));
 await pw.waitForTimeout(2500);
 ok(await pw.getByText(/doesn't open any assignment/).count() > 0, "a made-up token opens nothing");
 
-// The packet: the letter carries the link and its QR code; the code is only on the sealed page.
-const html = packetHtml({ rec: (await st()).reg[0], code: CODE, link: token, bond: (await st()).bonds[0], from: "Penson Trust", issuer: "Penson Trust", site: H, qr: "<svg/>" });
-const [letter, slip] = html.split("code-page");
-ok(letter.includes(link) && letter.includes("<svg/>") && !letter.includes("7KQM"), "the letter shows the assignment's link and QR code, never the code");
-ok(slip.includes(CODE) && slip.includes(link), "the sealed page holds the transfer code and where to use it");
+// The packet: one letter with everything, the link, its QR code, the code, and the units.
+const html = packetHtml({ rec: (await st()).reg[0], code: CODE, link: token, bond: (await st()).bonds[0], from: "Penson Trust", issuer: "Penson Trust", site: H, qr: "<svg/>",
+  token: { ledger: "xrpl", tokenId: "000A28486CA45C39D630FCFB23641AB5069684A7AD7C798B" } });
+ok((html.match(/<section class="page/g) || []).length === 1, "the printout is a single letter, no separate code page");
+ok(html.includes(link) && html.includes("<svg/>") && html.includes(CODE), "it carries the assignment's link, its QR code and the transfer code");
+ok(!/sealed envelope|own envelope/i.test(html), "and never mentions a separate sealed envelope");
+ok(html.includes("10,000 units") && html.includes("000A28486CA45C39D630FCFB23641AB5069684A7AD7C798B") && /Receive them in your own wallet/.test(html) && /opt in/.test(html),
+  "it explains the units on the XRP Ledger: how many, the token, and how to take them into a wallet");
+const plain = packetHtml({ rec: (await st()).reg[0], code: CODE, link: token, bond: (await st()).bonds[0], from: "Penson Trust", issuer: "Penson Trust", site: H });
+ok(!/units on the/.test(plain), "without tokens switched on, the letter leaves the units out");
 await browser.close();
 console.log(fails ? fails + " FAILED" : "ALL PASSED");
 process.exit(fails ? 1 : 0);
