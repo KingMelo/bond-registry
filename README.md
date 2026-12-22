@@ -63,6 +63,18 @@ Off unless `XRPL_NFTS` is `testnet` or `mainnet` (set on every service; the issu
 4. Deploy. The first sync mints the bond and assignment NFTs on mainnet; the testnet ones stay on testnet and are no longer shown.
 5. Keep the account above `XRPL_LOW_XRP`; the console shows a warning before it runs out.
 
+## Bond units (the token is what holders own)
+
+Off unless `TOKEN_MODEL=units` (set on every service). It replaces the per-record NFTs: the ledgers are the ones switched on with `XRPL_NFTS`, `STELLAR_NFTS` and `HEDERA_NFTS`. The register organizes the tokens and is where holders get access back; the holders own and trade the units.
+
+- **One token per bond on each ledger, one unit per dollar:** an XRP Ledger MPT (whole units, lockable, clawback), a Stellar asset (`BU` + 10 characters, from the clawback-enabled issuing account; `display_decimals=0` in stellar.toml) and a Hedera HTS fungible token (0 decimals; the registry's operator account is the treasury and holds the supply, wipe, freeze and admin keys). Creating each anchors the bond's fingerprints (XRPL memo, Stellar memo hash, Hedera token memo).
+- **Each record in effect holds its whole dollars** on the ledger chosen for it (cents stay on the register). They sit in the registry's vault until the holder's wallet is on record and has added the token (XRPL: opt in; Stellar: trustline; Hedera: associate, or automatic associations), then go to that wallet, with the record's fingerprints anchored in the transaction. Locked, pledged or redeeming records' units wait in the vault.
+- **Holders send units from their wallet to anyone who has added the token**; no approval. The registry follows each wallet it knows holds units: every transfer becomes a new record (origin `LedgerTransfer`, party "Wallet …", with its own sealed access code for the issuer to give the new holder), taken from the sender's records oldest first. Units sent back to the issuing account or the vault return to the bond's unassigned amount. Each bond still adds up to its total.
+- **Recovery:** a holder signed in with their passkey names a new wallet; the registry claws the units back from the old one and issues them to the new. A wallet can only be named once the record has a passkey. A move to another ledger is a request the issuer approves.
+- **The register follows only plain transfers** (payments; Stellar path payments that deliver the same asset). Units sold on Stellar's exchange or put in a claimable balance aren't followed: the console flags any wallet whose balance differs from the register.
+- The registry's own transactions are journaled before they're sent (`token_ops`), so a restart never sends one twice. Tested by `e2e/units-e2e.mjs` against the real XRPL and Stellar testnets.
+- **Hedera:** `HEDERA_NFTS=testnet`, with `HEDERA_OPERATOR_ID` and `HEDERA_OPERATOR_KEY` on the issuer service (registrar); the vault account is made from the operator on first use.
+
 ## Stellar tokens
 
 Off unless `STELLAR_NFTS` is `testnet` or `mainnet` (set on every service). With more than one ledger on, **each bond is anchored on every one**, and **each assignment's NFT lives on one ledger**, chosen per record: `NFT_DEFAULT_LEDGER` (`xrpl` unless set), changed by the issuer (console, "Ledger for this record's NFT"), or asked for by the assignee (portal). **An assignee's move needs the issuer's approval:** it waits on the record's NFT panel (and the bond's row counts the waiting ones) until the issuer approves or declines it, and the assignee can withdraw it; each step is in the event log. A wallet change on the same ledger needs no approval. Changing it burns the NFT on the old ledger ("the record's NFT moved to Stellar") and issues one on the new.

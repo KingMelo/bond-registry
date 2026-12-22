@@ -18,7 +18,11 @@ import * as holderKeys from "./holder-keys.js";
 import * as extract from "./extract.js";
 import * as xaman from "./xaman.js";
 import * as wallets from "./wallets.js";
-import * as nfts from "./nfts.js";
+import * as nftMod from "./nfts.js";
+import * as tokens from "./tokens.js";
+// TOKEN_MODEL=units: the bond's units on each ledger are what holders own, and the register follows
+// them (tokens.js). Otherwise each record has an NFT as proof of the register (nfts.js).
+const nfts = tokens.enabled ? tokens : nftMod;
 
 const APP = ["issuer", "platform"].includes(process.env.APP) ? process.env.APP : "holder";
 const PORT = Number(process.env.PORT) || 3000;
@@ -76,7 +80,8 @@ async function migrate() {
       ${records.SCHEMA}
       ${canton.SCHEMA}
       ${extract.SCHEMA}
-      ${nfts.SCHEMA}
+      ${nftMod.SCHEMA}
+      ${tokens.SCHEMA}
       create table if not exists bonds (id text primary key, data jsonb not null);
       create table if not exists assignments (
         id text primary key, bond text not null, data jsonb not null,
@@ -377,7 +382,13 @@ const bump = (c) => c.query("update meta set version = version + 1 where k = 'v'
 
 // XRPL NFTs: the module records its mints, burns and offers in the event log, and bumps the
 // register's version so open pages pick them up.
-nfts.init({ pool, seal, unseal, bump: () => bump(pool),
+nfts.init({ pool, seal, unseal, bump: () => bump(pool), stampNow: () => stampNow(), dayLabel: () => dayLabel(),
+  // A record made by a transfer on the ledger: its holder's access code, sealed for the issuer to give them.
+  openAccess: async (c, id) => {
+    const code = genAccessCode();
+    await setPasskey(c, id, code);
+    await c.query("insert into sealed_codes (id, sealed) values ($1, $2) on conflict (id) do nothing", [id, seal(code)]);
+  },
   event: (bond, id, ev, ref) => pool.query("insert into events (eid, bond, assignment, data) values ($1, $2, $3, $4)",
     [crypto.randomUUID(), bond, id, { bond, id, t: stampNow(), ev, actor: "REGISTRY", ref }]) });
 
@@ -1172,6 +1183,8 @@ if (APP === "holder") {
   }
   app.post("/api/holder/nft/wallet", wrap(async (req, res) => {
     const rec = await holderNft(req);
+    // Units are what the holder owns: only a passkey-secured record names (or replaces) the wallet they go to.
+    if (nfts.model === "units" && !activeKey(rec.data)) throw new Reject(403, "Secure your assignment with a passkey first. Then you can name the wallet your units go to.");
     const w = String(req.body?.wallet || "").trim() || null;
     const cur = (await pool.query("select ledger from xrpl_nft_refs where ref = $1", [rec.data.id])).rows[0];
     const ledger = req.body?.ledger ? String(req.body.ledger) : nfts.ledgerFor(cur?.ledger);
@@ -1202,7 +1215,7 @@ if (APP === "holder") {
   // The assignee's pending request to move their NFT to another ledger, if any; and withdrawing it.
   app.post("/api/holder/nft/request", wrap(async (req, res) => {
     const rec = await holderNft(req);
-    const r = (await pool.query("select request_ledger, request_wallet, requested_at from xrpl_nft_refs where ref = $1", [rec.data.id])).rows[0];
+    const r = (await pool.query("select wallet, ledger, request_ledger, request_wallet, requested_at from xrpl_nft_refs where ref = $1", [rec.data.id])).rows[0];
     if (req.body?.withdraw && r?.request_ledger) {
       await tx(async (c) => {
         await c.query("update xrpl_nft_refs set request_ledger = null, request_wallet = null, requested_at = null where ref = $1", [rec.data.id]);
@@ -1212,7 +1225,8 @@ if (APP === "holder") {
       });
       return res.json({ request: null });
     }
-    res.json({ request: r?.request_ledger ? { ledger: r.request_ledger, wallet: r.request_wallet, at: r.requested_at } : null });
+    res.json({ request: r?.request_ledger ? { ledger: r.request_ledger, wallet: r.request_wallet, at: r.requested_at } : null,
+      wallet: r?.wallet || null, ledger: nfts.ledgerFor(r?.ledger), passkey: !!activeKey(rec.data) });
   }));
   app.post("/api/holder/nft/accept-link", wrap(async (req, res) => {
     const rec = await holderNft(req);
@@ -1226,9 +1240,18 @@ if (APP === "holder") {
     } catch (e) { throw new Reject(502, e.message); }
   }));
 
+  async function unitsToml() {
+    const a = await tokens.stellarAccounts();
+    if (!a?.issuer) return null;
+    const s = (v) => JSON.stringify(String(v));
+    return ["# Bond Interest Registry: units of registered bonds, one per dollar. The register follows who holds them.",
+      `NETWORK_PASSPHRASE=${s(process.env.STELLAR_NFTS === "mainnet" ? "Public Global Stellar Network ; September 2015" : "Test SDF Network ; September 2015")}`,
+      `ACCOUNTS=[${s(a.issuer)}]`, "", "[DOCUMENTATION]", `ORG_NAME="Bond Interest Registry"`, `ORG_URL=${s(ASSIGNEE_SITE || PUBLIC_URL)}`, "",
+      await tokens.tomlCurrencies(pool)].join("\n");
+  }
   // Stellar wallets find each token's name and image here, through the issuing account's home domain.
   app.get("/.well-known/stellar.toml", wrap(async (req, res) => {
-    const t = nfts.ledgers.includes("stellar") ? await nfts.stellar.toml(pool) : null;
+    const t = !nfts.ledgers.includes("stellar") ? null : nfts.model === "units" ? await unitsToml() : await nfts.stellar.toml(pool);
     if (!t) throw new Reject(404, "This registry issues no Stellar tokens.");
     res.set("Access-Control-Allow-Origin", "*").set("Cache-Control", "public, max-age=300").type("text/plain").send(t);
   }));

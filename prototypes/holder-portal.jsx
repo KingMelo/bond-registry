@@ -402,15 +402,17 @@ function Note({ children, kind = "quiet" }) {
 /* ---------------- verify, read from the register ---------------- */
 
 const ORIGIN_SAY = { Issuer: "Issued directly by the issuer", AssignOut: "Assigned out from an earlier record",
-  Replacement: "Replaces an earlier record" };
+  Replacement: "Replaces an earlier record", LedgerTransfer: "Units sent on a public ledger from an earlier record's wallet" };
 const linkStyle = { color: T.ink, textDecoration: "underline", textUnderlineOffset: 2 };
 // "DeliveryReceiptRecorded" → "Delivery receipt recorded"
 const NFT_SAY = { NFTMinted: "NFT minted on ", NFTBurned: "NFT burned on ", NFTOffered: "NFT offered to the assignee's wallet on ",
   NFTAccepted: "NFT accepted into the assignee's wallet on ", NFTTransferred: "NFT sent on by its holder on " };
 // NFT events name their ledger in the reference ("Stellar …"); older ones were all on the XRP Ledger.
+const UNITS_SAY = { UnitsIssued: "Units issued on the ledger", UnitsTakenBack: "Units taken back on the ledger", UnitsSent: "Units sent from the holder's wallet",
+  AssignedOnLedger: "Received as units on the ledger", UnitsReturned: "Units sent back to the registry", TokenCreated: "The bond's token was made" };
 const NFT_LEDGER_SAY = { NFTLedgerChangeRequested: "Asked to move the NFT to another ledger", NFTLedgerChangeApproved: "The issuer approved moving the NFT",
   NFTLedgerChangeDeclined: "The issuer declined moving the NFT", NFTLedgerChangeWithdrawn: "Withdrew the request to move the NFT" };
-const sayEvent = (ev, ref) => NFT_LEDGER_SAY[ev] ? NFT_LEDGER_SAY[ev] + (ref && ref !== "—" ? " (" + ref.replace(/ —$/, "") + ")" : "") : NFT_SAY[ev] ? NFT_SAY[ev] + (/^Stellar /.test(ref || "") ? "Stellar" : "the XRP Ledger") : String(ev || "").replace(/([a-z])([A-Z0-9])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase())
+const sayEvent = (ev, ref) => UNITS_SAY[ev] ? UNITS_SAY[ev] : NFT_LEDGER_SAY[ev] ? NFT_LEDGER_SAY[ev] + (ref && ref !== "—" ? " (" + ref.replace(/ —$/, "") + ")" : "") : NFT_SAY[ev] ? NFT_SAY[ev] + (/^Stellar /.test(ref || "") ? "Stellar" : "the XRP Ledger") : String(ev || "").replace(/([a-z])([A-Z0-9])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase())
   .replace(/ (\w)/g, (m) => m.toLowerCase()).replace(/ ucc/g, " UCC");
 
 // The ledgers' names, as the apps show them.
@@ -421,6 +423,11 @@ const nftText = (n) => (n.ledger === "stellar" ? n.code : short(n.nftId));
 // A record's or bond's NFTs (a bond has one on each ledger), as the verify page shows them.
 function nftRows(nfts, ledger, ref, amountNow) {
   if (!ledger) return [];
+  if (ledger.model === "units") return (nfts || []).filter((x) => x.ref === ref && (x.kind === "bond" ? x.tokenId : x.units > 0)).map((n) => n.kind === "bond"
+    ? [ledgerName(ledger, n.ledger) + " token", <span key={n.ledger}><a href={n.url} target="_blank" rel="noreferrer" style={linkStyle}>{short(n.tokenId)}</a>
+      {" · " + Number(n.outstanding || 0).toLocaleString("en-US") + " units outstanding"}</span>]
+    : ["Units on " + ledgerName(ledger, n.ledger), <span key={n.ledger + n.address}>{Number(n.units).toLocaleString("en-US") + " · "}
+      {n.heldByRegistry ? "held by the registry for the holder" : <a href={n.url} target="_blank" rel="noreferrer" style={linkStyle}>{short(n.address)}</a>}</span>]);
   return (nfts || []).filter((x) => x.ref === ref && x.nftId).map((n) => {
     const where = n.heldByRegistry ? (n.offerTo ? "held by the registry, offered to the assignee's wallet" : "held by the registry")
       : "held by " + short(n.owner);
@@ -432,6 +439,89 @@ function nftRows(nfts, ledger, ref, amountNow) {
 }
 
 /* ---------------- the assignee's NFT, on the ledger chosen for it ---------------- */
+
+/* ---------------- the holder's units, on the ledger chosen for them ---------------- */
+
+function HolderUnits({ rec, nfts, ledger, token, flash }) {
+  const held = (nfts || []).filter((x) => x.ref === rec.id && x.kind === "record" && x.units > 0);
+  const [me, setMe] = useState(null);
+  const [wallet, setWallet] = useState("");
+  const [choice, setChoice] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const load = () => api.holderNftRequest(token).then(setMe).catch(() => {});
+  useEffect(() => { load(); }, [token, rec.id]);
+  const on = Object.keys(ledger.ledgers || {});
+  const at = me?.ledger || held[0]?.ledger || ledger.default || "xrpl";
+  const pick = choice || at;
+  const bondToken = (nfts || []).find((x) => x.ref === rec.bond && x.kind === "bond" && x.ledger === at);
+  const inWallet = held.some((h) => !h.heldByRegistry);
+  const say = { xrpl: ["XRP wallet address", "r…"], stellar: ["Stellar wallet address", "G…"], hedera: ["Hedera account", "0.0.…"] };
+  const save = async () => {
+    setBusy(true);
+    try {
+      const r = await api.holderNftWallet(token, wallet.trim(), pick);
+      setEditing(false); setChoice(""); load();
+      flash(r.pending ? "Sent. The issuer approves the move to " + ledgerName(ledger, pick) + " before it happens."
+        : inWallet ? "Saved. The registry takes the units back from your old wallet and sends them to the new one within a minute or two."
+        : "Saved. The units go to that wallet once it has added the token.");
+    } catch (e) { flash(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <div className="mt-6" data-testid="holder-units">
+      <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 6 }}>Your units on {at === "xrpl" ? "the " : ""}{ledgerName(ledger, at)}</div>
+      <p style={{ fontSize: 13, color: T.inkSoft, lineHeight: 1.6, marginBottom: 10 }}>
+        One unit is one dollar of your assignment. Once they're in your wallet they're yours to hold or send to anyone: the register records each transfer as a new assignment.
+      </p>
+      <Rows data={[
+        ...(held.length ? held.map((h) => ["Units", Number(h.units).toLocaleString("en-US") + (h.heldByRegistry ? ", held for you by the registry" : ", in " + short(h.address))])
+          : [["Units", "Issued once your assignment takes effect"]]),
+        me?.wallet && ["Your wallet", me.wallet],
+        bondToken && ["Token", <a href={bondToken.url} target="_blank" rel="noreferrer" style={linkStyle}>{short(bondToken.tokenId)}</a>],
+      ]} />
+      {me?.wallet && held.some((h) => h.heldByRegistry) && rec.status === "Accepted" && (
+        <div className="mt-3" style={{ fontSize: 13, color: T.ink, lineHeight: 1.6 }}>Waiting for your wallet to add the token. {bondToken?.optIn}</div>)}
+      {me?.request && (
+        <div className="mt-3" style={{ fontSize: 13, color: T.ink, lineHeight: 1.6 }}>
+          You asked to move them to {ledgerName(ledger, me.request.ledger)}. They move once the issuer approves.{" "}
+          <button style={{ fontSize: 13, color: T.inkSoft, background: "none", border: "none", textDecoration: "underline", cursor: "pointer", padding: 0 }}
+            onClick={async () => { try { await api.holderNftRequest(token, true); load(); flash("Withdrawn."); } catch (e) { flash(e.message); } }}>Withdraw</button>
+        </div>)}
+      {me && !me.passkey && <div className="mt-3" style={{ fontSize: 13, color: T.ink }}>Secure your assignment with a passkey first; then you can name the wallet your units go to.</div>}
+      {me?.passkey && (
+        <div className="mt-3">
+          {!editing ? (
+            <button style={{ fontSize: 13, color: T.inkSoft, background: "none", border: "none", textDecoration: "underline", textUnderlineOffset: 2, cursor: "pointer", padding: 0 }}
+              onClick={() => { setWallet(""); setChoice(at); setEditing(true); }}>
+              {me.wallet ? "Lost your wallet, or want them in another one?" : "Receive them in your own wallet"}</button>
+          ) : (
+            <div>
+              {on.length > 1 && (
+                <div className="mb-3">
+                  <div style={{ fontSize: 13, color: T.ink, marginBottom: 4 }}>Ledger</div>
+                  <div className="flex gap-4 flex-wrap">
+                    {on.map((l) => (
+                      <label key={l} className="flex items-center gap-2" style={{ fontSize: 14, color: T.ink, cursor: "pointer" }}>
+                        <input type="radio" name="units-ledger" checked={pick === l} onChange={() => setChoice(l)} />{ledgerName(ledger, l)}
+                      </label>))}
+                  </div>
+                  {pick !== at && <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 4 }}>The issuer approves a move to another ledger first.</div>}
+                </div>
+              )}
+              <Field label={"Your " + (say[pick] || say.xrpl)[0]} value={wallet} onChange={setWallet} placeholder={(say[pick] || say.xrpl)[1]} mono />
+              {me.wallet && pick === at && <div style={{ fontSize: 12, color: T.inkSoft, marginBottom: 8, lineHeight: 1.5 }}>
+                The registry takes your units back from {short(me.wallet)} and sends them to this wallet. Add the token in the new wallet first.</div>}
+              <div className="flex gap-3">
+                <Button disabled={busy || !wallet.trim()} onClick={save}>{busy ? "Saving…" : "Save"}</Button>
+                <Button variant="quiet" onClick={() => { setEditing(false); setChoice(""); }}>Cancel</Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 const WALLET_SAY = { xrpl: { label: "XRP wallet", ph: "r…" }, stellar: { label: "Stellar wallet", ph: "G…" } };
 
@@ -1416,7 +1506,8 @@ export default function HolderPortal() {
               </div>
             )}
             {session.current && !session.current.lender && nftLedger && (
-              <HolderNft rec={open} nfts={nfts} ledger={nftLedger} token={session.current.token} flash={flash} />
+              nftLedger.model === "units" ? <HolderUnits rec={open} nfts={nfts} ledger={nftLedger} token={session.current.token} flash={flash} />
+                : <HolderNft rec={open} nfts={nfts} ledger={nftLedger} token={session.current.token} flash={flash} />
             )}
             {canton?.enabled && canton.party && session.current && (
               <>

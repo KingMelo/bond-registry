@@ -89,8 +89,13 @@ export async function build(pool, id, { nfts } = {}) {
   }
 
   // The record's NFTs on each ledger (live and burned), and its bond's live ones.
-  let xrpl = null;
-  if (nfts?.enabled) {
+  let xrpl = null, units = null;
+  if (nfts?.enabled && nfts.model === "units") {
+    const info = await nfts.info();
+    const list = await nfts.listFor(pool, [rec.id, bond.id]);
+    units = { ledgers: info.ledgers, bondTokens: list.filter((x) => x.kind === "bond"), held: list.filter((x) => x.kind === "record" && x.ref === rec.id),
+      history: await nfts.historyFor(pool, [rec.id]), transfer: rec.ledgerTransfer || null };
+  } else if (nfts?.enabled) {
     const all = await nfts.historyFor(pool, [rec.id, bond.id]);
     const info = await nfts.info();
     xrpl = { ledgers: info.ledgers, network: info.network, explorer: info.explorer, minter: info.minter,
@@ -107,7 +112,7 @@ export async function build(pool, id, { nfts } = {}) {
     bond: { id: bond.id, title: bond.title || null, total: Number(bond.total), registered: bond.registered || null, assignor: bond.assignor || null,
       instrumentHash: bond.instrumentHash || null, ucc1: bond.ucc1 ? { number: bond.ucc1.number, office: bond.ucc1.office, date: bond.ucc1.date, hash: bond.ucc1.hash } : null,
       review: row.review },
-    record: entry, enteredAt: row.created_at.toISOString(), chain, events, signatures, xrpl,
+    record: entry, enteredAt: row.created_at.toISOString(), chain, events, signatures, xrpl, units,
   };
 }
 
@@ -139,7 +144,30 @@ const ACT = { accept: "Accepted the assignment", rejectAssignment: "Rejected the
   recordFiling: "Recorded a UCC-3", recordMailing: "Recorded the certified mailing", recordReceipt: "Recorded the delivery receipt",
   consentReplacement: "Consented to a replacement", declineReplacement: "Declined a replacement", claimPledge: "Lender claimed the pledge",
   releasePledge: "Lender released the pledge" };
-const ORIGIN = { Issuer: "Issued by the issuer", AssignOut: "Assigned out from an earlier record", Replacement: "Replacement of an earlier record" };
+const ORIGIN = { Issuer: "Issued by the issuer", AssignOut: "Assigned out from an earlier record", Replacement: "Replacement of an earlier record",
+  LedgerTransfer: "A transfer of units on a public ledger, from an earlier record's wallet" };
+
+// Section 6 when the bond's units are the token: where this record's units are, the registry's own
+// transactions for it, the transfer that made it (if one did), and the bond's token on each ledger.
+function unitsSection(ex) {
+  const u = ex.units, L = (l) => u.ledgers?.[l] || { name: l, network: "testnet" };
+  const netOf = (l) => L(l).name + (L(l).network === "mainnet" ? "" : " testnet");
+  const link = (href, text) => ({ href, text });
+  const t = u.transfer;
+  return `<p>Each bond's units are tokens on public ledgers, one unit per dollar. Holders own and send them; the register records every transfer it sees on the ledger as a partial assignment, and issues or takes back units when the register changes. Cents stay on the register only.</p>
+${u.held.length ? rows(u.held.flatMap((h) => [["Units held", h.units + " on the " + netOf(h.ledger)],
+  ["Held by", h.heldByRegistry ? "the registry's vault (" + h.address + "), for the holder" : h.address, true],
+  h.tokenUrl && ["Token", link(h.tokenUrl, h.tokenId), true]])) : "<p>No units on a ledger for this record now.</p>"}
+${t ? `<p>This record was made by a transfer on the ledger:</p>` + rows([["Transfer", t.units + " units on the " + netOf(t.ledger)], ["From", t.from, true], ["To", t.to, true],
+  ["Transaction", t.tx, true]]) : ""}
+${u.history.length ? `<p>The registry's transactions for this record:</p>
+<table class="list"><thead><tr><th>When</th><th>What</th><th>Units</th><th>Wallet</th><th>Transaction</th></tr></thead>
+${u.history.map((h) => `<tr><td>${esc(utc(h.at))}</td><td>${h.kind === "give" ? "Issued" : "Taken back"}</td><td>${esc(h.units)}</td><td class="mono">${esc(h.address)}</td>
+<td class="mono"><a href="${esc(h.txUrl)}">${esc(String(h.tx).slice(0, 14))}…</a></td></tr>`).join("")}</table>
+${u.history.filter((h) => h.anchorHash).slice(-1).map((h) => rows([["Fingerprints anchored with the latest issue", JSON.stringify(h.anchor), true], ["Their SHA-256", h.anchorHash, true]])).join("")}` : ""}
+${u.bondTokens.map((b) => `<p>The bond's token on the ${esc(netOf(b.ledger))}:</p>` + rows([["Token", link(b.url, b.tokenId), true],
+  b.txUrl && ["Created by", link(b.txUrl, "its creation transaction, which anchors the bond's fingerprints"), false], ["Units outstanding", String(b.outstanding)]])).join("")}`;
+}
 const cssStr = (v) => '"' + String(v).replace(/[\\"]/g, "\\$&").replace(/[\n\r]/g, " ") + '"';
 const ROLE = { RELAYER: "Register (automatic)", ISSUER: "Issuer", HOLDER: "Assignee", LENDER: "Lender", PLATFORM: "Platform", ASSIGNOR: "Assignor", SYSTEM: "Register" };
 
@@ -264,7 +292,7 @@ ${ex.signatures.map((s, i) => `<tr><td>A${i + 1}</td><td>${esc(utc(s.signedAt))}
 </table>` : ""}
 
 <h2>6. The record on public ledgers</h2>
-${!x ? "<p>This register doesn't issue NFTs on a public ledger.</p>" : `
+${ex.units ? unitsSection(ex) : !x ? "<p>This register doesn't issue NFTs on a public ledger.</p>" : `
 <p>The register issues an NFT for each assignment in effect, on one public ledger chosen for it, as public proof of it, and anchors each bond on every ledger it uses. The register is the record: each NFT is a snapshot of this record's amount and documents, burned and issued again when the record changes. An NFT carries no names, and holding it gives no rights over the assignment.</p>
 ${live ? rows([["NFT", { href: urlOf(live), text: idText(live) }, true], ["Ledger", netOf(live)], ["Minted for", usd(live.units)],
   ["Minted", utc(live.mintedAt)], live.mintTx && ["Mint transaction", { href: txUrlOf(live, live.mintTx), text: live.mintTx }, true],

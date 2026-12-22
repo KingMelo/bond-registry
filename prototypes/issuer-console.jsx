@@ -250,6 +250,65 @@ function NftPanel({ issuerId, a, nfts, ledger, flash }) {
   );
 }
 
+/** A record's units on the ledger chosen for it, the wallet they go to, and the ledger moves waiting for approval. */
+function UnitsPanel({ issuerId, a, nfts, ledger, flash }) {
+  const mine = (nfts || []).filter((x) => x.ref === a.id && x.kind === "record");
+  const setting = mine.find((x) => x.setting)?.setting;
+  const at = setting?.ledger || mine.find((x) => x.units)?.ledger || ledger.default || "xrpl";
+  const held = mine.filter((x) => x.units > 0);
+  const error = mine.find((x) => x.error)?.error;
+  const bondToken = (nfts || []).find((x) => x.ref === a.bond && x.kind === "bond" && x.ledger === at);
+  const on = Object.keys(ledger.ledgers || {});
+  const [wallet, setWallet] = useState(setting?.wallet || "");
+  const [pick, setPick] = useState(at);
+  const [busy, setBusy] = useState(false);
+  const saved = setting?.wallet || "";
+  useEffect(() => { setWallet(saved); setPick(at); }, [saved, at]);
+  const ref = a.id;
+  const run = async (fn, done) => { setBusy(true); try { await fn(); if (done) flash(done); } catch (e) { flash(e.message); } finally { setBusy(false); } };
+  const waitingOptIn = a.status === "Accepted" && saved && held.length && held.every((h) => h.heldByRegistry);
+  const [wLabel, wPh] = { xrpl: ["Holder's XRP wallet", "r…"], stellar: ["Holder's Stellar wallet", "G…"], hedera: ["Holder's Hedera account", "0.0.…"] }[pick] || ["Holder's wallet", ""];
+  return (
+    <div className="mt-5 mb-4" data-testid="units-panel">
+      <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 6 }}>Units on {netName(ledger, at)}</div>
+      <Rows data={[
+        ...(held.length ? held.map((h) => ["Units", <span>{Number(h.units).toLocaleString("en-US")}{" · "}
+          {h.heldByRegistry ? "held by the registry for the holder" : <>in <a href={h.url} target="_blank" rel="noreferrer" style={linkCss}>{shortAddr(h.address)}</a></>}</span>])
+          : [["Units", NFT_CLOSED.includes(a.status) ? "None: the record is closed" : NFT_NOT_YET.includes(a.status) ? "Issued once the assignment takes effect" : "Being issued…"]]),
+        a.origin === "LedgerTransfer" && a.ledgerTransfer && ["Made by", "A transfer of " + Number(a.ledgerTransfer.units).toLocaleString("en-US") + " units from " + shortAddr(a.ledgerTransfer.from) + " on " + netName(ledger, a.ledgerTransfer.ledger)],
+        bondToken && ["Token", <a href={bondToken.url} target="_blank" rel="noreferrer" style={linkCss}>{shortHash(bondToken.tokenId)}</a>],
+      ]} />
+      {waitingOptIn && <div className="mt-2"><Note>Waiting for {shortAddr(saved)} to add the token. {bondToken?.optIn}</Note></div>}
+      {error && <div className="mt-2"><Note kind="caution">The last attempt on the ledger didn't go through: {error} It's tried again automatically.</Note></div>}
+      {setting?.request && (
+        <div className="mt-3" data-testid="nft-ledger-request">
+          <Note kind="caution">The holder asks to move these units to {netName(ledger, setting.request.ledger)}
+            {setting.request.wallet ? ", to " + shortAddr(setting.request.wallet) : ", held by the registry"}. Approving takes them back on {netName(ledger, at)} and issues them there.</Note>
+          <div className="mt-2 flex gap-3">
+            <Button disabled={busy} onClick={() => run(() => api.nftLedgerRequest(issuerId, ref, true), "Approved. The units move in a few seconds.")}>Approve the move</Button>
+            <Button variant="quiet" disabled={busy} onClick={() => run(() => api.nftLedgerRequest(issuerId, ref, false), "Declined. The units stay where they are.")}>Decline</Button>
+          </div>
+        </div>
+      )}
+      <div className="mt-3">
+        {on.length > 1 && (
+          <div className="mb-3">
+            <div style={{ fontSize: 13, color: T.ink, marginBottom: 4 }}>Ledger for this record's units</div>
+            <select value={pick} onChange={(e) => { setPick(e.target.value); if (e.target.value !== at) setWallet(""); }} data-testid="units-ledger"
+              style={{ fontFamily: sans, fontSize: 14, padding: "6px 8px", border: "1px solid " + T.rule, borderRadius: 2, background: T.white, color: T.ink }}>
+              {on.map((l) => <option key={l} value={l}>{netName(ledger, l)}</option>)}
+            </select>
+          </div>
+        )}
+        <Field label={wLabel + " (optional)"} value={wallet} onChange={setWallet} placeholder={wPh} mono
+          hint="Once the wallet has added the token, the units go there and the holder can send them to anyone. Without one, the registry holds them. A new wallet here takes the units back from the old one." />
+        {(wallet.trim() !== saved || pick !== at) && <Button disabled={busy} onClick={() => run(() => api.nftSettings(issuerId, ref, { wallet: wallet.trim(), transferable: true, ledger: pick }), "Saved. The ledger catches up in a few seconds.")}>
+          {busy ? "Saving…" : "Save"}</Button>}
+      </div>
+    </div>
+  );
+}
+
 async function sha256File(file) {
   const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
   return "0x" + Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -984,7 +1043,16 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                   return waiting.size > 0 && ["NFT ledger changes", <span data-testid="nft-requests" style={{ color: T.red }}>
                     {waiting.size} waiting for your approval: {[...waiting].join(", ")}</span>];
                 })(),
-                ...(nftLedger && bond.review === "approved" ? Object.keys(nftLedger.ledgers || { xrpl: 1 }).map((l) => {
+                ...(nftLedger?.model === "units" && bond.review === "approved" ? Object.keys(nftLedger.ledgers || {}).map((l) => {
+                  const n = nfts.find((x) => x.ref === bond.id && x.kind === "bond" && x.ledger === l);
+                  return [netName(nftLedger, l) + " token", n?.tokenId
+                    ? <span data-testid={"bond-token-" + l}><a href={n.url} target="_blank" rel="noreferrer" style={linkCss}>{shortHash(n.tokenId)}</a>
+                      {" · " + Number(n.outstanding || 0).toLocaleString("en-US") + " units outstanding"}
+                      {n.txUrl && <> · <a href={n.txUrl} target="_blank" rel="noreferrer" style={linkCss}>fingerprints anchored</a></>}
+                      {n.error && <span style={{ display: "block", color: T.red, fontSize: 12 }}>{n.error}</span>}</span>
+                    : !nftLedger.ledgers[l].ready ? "Not issued: the registry's key for " + LEDGER_LONG[l] + " isn't set" : n?.error ? "Not made yet: " + n.error : "Being made…"];
+                }) : []),
+                ...(nftLedger && nftLedger.model !== "units" && bond.review === "approved" ? Object.keys(nftLedger.ledgers || { xrpl: 1 }).map((l) => {
                   const n = nfts.find((x) => x.ref === bond.id && (x.ledger || "xrpl") === l);
                   return [l === "stellar" ? "Stellar token" : "XRPL NFT", n?.nftId
                     ? <span data-testid={l === "xrpl" ? "bond-nft" : "bond-nft-" + l}><a href={n.url} target="_blank" rel="noreferrer" style={linkCss}>{nftLabel(n)}</a> · {nftWhere(n)}
@@ -1216,7 +1284,8 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                     ? (a.passkeyMail || a.instrumentMail) + (isChild ? " · passkey (instrument from the assignor)" : " · instrument and passkey")
                     : "Not yet mailed"]]),
             ]} />
-            {nftLedger && <NftPanel issuerId={issuerId} a={a} nfts={nfts} ledger={nftLedger} flash={flash} />}
+            {nftLedger && (nftLedger.model === "units" ? <UnitsPanel issuerId={issuerId} a={a} nfts={nfts} ledger={nftLedger} flash={flash} />
+              : <NftPanel issuerId={issuerId} a={a} nfts={nfts} ledger={nftLedger} flash={flash} />)}
             <div className="mt-2 mb-4" data-testid="print-extract">
               <TextBtn onClick={() => openExtract("/api/issuer/extract", { issuer: issuerId, id: a.id }).catch((e) => flash(e.message))}>
                 Print a certified extract of {a.id}
