@@ -9,7 +9,7 @@
 //   NODE_USE_ENV_PROXY=1 node e2e/units-e2e.mjs
 import { spawn, execSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { newDevice, signs, created } from "./fake-device.mjs";
+import { startFakeXaman, connectWallet } from "./fake-xaman.mjs";
 const require = createRequire(new URL("../package.json", import.meta.url));
 const xrpl = require("xrpl");
 const { Keypair, Horizon, TransactionBuilder, Operation, Asset, Networks } = require("@stellar/stellar-sdk");
@@ -57,7 +57,9 @@ async function ssend(k, ops) {
 execSync(`psql -h 127.0.0.1 -p 54329 -U postgres -q -c "drop database if exists units" -c "create database units"`, { stdio: "ignore" });
 const procs = [];
 process.on("exit", () => procs.forEach((c) => c.kill()));
-const env = { ...process.env, DATABASE_URL: DB, PASSKEY_PEPPER: "x", TOKEN_MODEL: "units", XRPL_NFTS: "testnet", STELLAR_NFTS: "testnet", TOKEN_SYNC_MS: "8000",
+const xaman = await startFakeXaman(5039);
+process.on("exit", () => xaman.close());
+const env = { ...process.env, ...xaman.env, DATABASE_URL: DB, PASSKEY_PEPPER: "x", TOKEN_MODEL: "units", XRPL_NFTS: "testnet", STELLAR_NFTS: "testnet", TOKEN_SYNC_MS: "8000",
   HOLDER_RP_ID: "holder.test", HOLDER_ORIGIN: "https://holder.test", ASSIGNEE_URL: "https://registry.example",
   NODE_USE_ENV_PROXY: "1", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost", NODE_NO_WARNINGS: "1" };
 const start = (app, port) => new Promise((res, rej) => {
@@ -101,23 +103,20 @@ await until("A00001's units in the vault", async () => (await held(R, "xrpl")).s
 ok(await mptOf(L.xrpl.vault, mpt) >= 200000, "the vault holds A00001's 170,000 units and A00002's 30,000 on the XRP Ledger");
 ok(!(await held(R, "stellar")).length, "a record's units are on its one ledger");
 
-// 2. The holder names their wallet (with their passkey): the units go there.
+// 2. The holder connects their wallet in Xaman: the units go there.
 const hcall = async (path, body) => { const r = await fetch(H + path, { method: "POST", headers: { "Content-Type": "application/json", Origin: H }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(path + " " + r.status + " " + (j.error || "")), { status: r.status }); return j; };
 const si = await hcall("/api/holder/signin", { id: R, passkey: "7KQM-R4XW-9TPH-C2NV" });
 const [W, X, W2] = await Promise.all([xfund(), xfund(), xfund()]);
 let e = await hcall("/api/holder/nft/wallet", { token: si.token, wallet: W.classicAddress }).then(() => null, (x) => x);
-ok(e?.status === 403, "without a passkey, a wallet can't be named");
-const phone = newDevice();
-const cr = created(phone, si.enroll);
-const kp = await hcall("/api/holder/key/prepare", { token: si.token, ...cr });
-await hcall("/api/holder/key", { token: si.token, ...cr, assertion: signs(phone, kp.challenge) });
-await hcall("/api/holder/nft/wallet", { token: si.token, wallet: W.classicAddress });
+ok(e?.status === 403, "the access code alone can't name a wallet: it's connected in Xaman");
+ok((await connectWallet(hcall, xaman, si.token, W.classicAddress)).wallet === W.classicAddress, "the holder connects their wallet with Xaman");
 await sleep(12000);
 ok((await held(R, "xrpl")).some((h) => h.heldByRegistry), "until the wallet opts in to the token, the registry keeps holding the units");
 for (const w of [W, X, W2]) ok(await xsend(w, { TransactionType: "MPTokenAuthorize", MPTokenIssuanceID: mpt }) === "tesSUCCESS", "a wallet opts in to the bond's token");
 await until("units in W", async () => (await mptOf(W.classicAddress, mpt)) === 170000);
-ok((await held(R, "xrpl")).some((h) => h.address === W.classicAddress && h.units === 170000), "the 170,000 units are in the holder's wallet, and the register knows it");
+ok(!!(await until("the register sees them in W", async () => (await held(R, "xrpl")).some((h) => h.address === W.classicAddress && h.units === 170000))),
+  "the 170,000 units are in the holder's wallet, and the register knows it");
 
 // 3. The holder sends 500 units to X from their wallet: a new record for X.
 ok(await xsend(W, { TransactionType: "Payment", Destination: X.classicAddress, Amount: { mpt_issuance_id: mpt, value: "500" } }) === "tesSUCCESS", "W sends 500 units to X");
@@ -133,8 +132,10 @@ ok(await xsend(X, { TransactionType: "Payment", Destination: L.xrpl.account, Amo
 await until("X's record at $400", async () => units(child) === 40000);
 ok(Number(psql(`select data->>'unassigned' from bonds where id = '${B}'`)) === unassigned + 10000 && addsUp(B), "the $100.00 is back in the bond's unassigned amount, and it adds up");
 
-// 5. Recovery: the holder names a new wallet; the registry claws the units back and issues them there.
-await hcall("/api/holder/nft/wallet", { token: si.token, wallet: W2.classicAddress });
+// 5. A new wallet, approved from the current one: the registry claws the units back and issues them there.
+e = await hcall("/api/holder/nft/wallet", { token: si.token, wallet: W2.classicAddress }).then(() => null, (x) => x);
+ok(e?.status === 403, "a connected wallet can't be swapped with the access code");
+ok((await connectWallet(hcall, xaman, si.token, W2.classicAddress, W.classicAddress)).replaced === W.classicAddress, "the current wallet approves its replacement in Xaman");
 await until("units in W2", async () => (await mptOf(W2.classicAddress, mpt)) === 169500);
 ok(await mptOf(W.classicAddress, mpt) === 0, "recovered: the old wallet's 169,500 units were clawed back, and the new wallet has them");
 

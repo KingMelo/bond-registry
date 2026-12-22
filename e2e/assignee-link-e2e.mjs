@@ -1,5 +1,5 @@
 // Browser end-to-end: an assignment's own link, /assignee/<random token>. It opens that assignment's
-// sign-in: the transfer code from the printout the first time, the passkey after. The record number
+// sign-in, which the access code from the printout opens, every time. The record number
 // or a made-up token opens nothing. The printout is one letter with the link, its QR code and the code.
 //
 // Needs Postgres on 127.0.0.1:54329 and the apps built (npm run build). Run from the repo root:
@@ -58,15 +58,11 @@ await icommit({ bonds: [{ ...(await st()).bonds[0], unassigned: TOTAL - 1_000_00
   id: A1, bond: "PENS-0001-BD", units: 1_000_000, issuedUnits: 1_000_000, docHash: H32() }] });
 await icommit({ reg: [{ ...(await st()).reg[0], instrumentMail: "9407 1000 0000 0000 0000 01", passkeyMail: "9407 1000 0000 0000 0000 01", mailedOn: new Date().toISOString().slice(0, 10), mailingDoc: H32() }] });
 
-// ---- the browser, with a virtual passkey device (platform authenticator, face/fingerprint passes)
+// ---- the browser
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 430, height: 900 }, deviceScaleFactor: 2 });
 const page = await ctx.newPage();
 page.on("pageerror", (e) => console.log("[page error] " + e.message));
-const cdp = await ctx.newCDPSession(page);
-await cdp.send("WebAuthn.enable");
-const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
-  protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
 const shot = async (name) => SHOTS && page.screenshot({ path: SHOTS + "/" + name + ".png", fullPage: true });
 
 
@@ -77,27 +73,26 @@ ok((await call(I, "POST", "/api/issuer/record-link", { issuer: issuerId, id: A1 
 ok(!JSON.stringify(await call(H, "GET", "/api/state")).includes(token), "the public record list never carries the link");
 const link = assigneeLink(H, token);
 await page.goto(link);
-await page.getByLabel("Transfer code").waitFor({ timeout: 15000 });
-ok(!page.url().includes(A1) && !page.url().includes("#"), "the link opens the assignment's sign-in, asking for the transfer code: " + page.url());
-await page.getByLabel("Transfer code").fill(CODE);
+await page.getByLabel("Access code").waitFor({ timeout: 15000 });
+ok(!page.url().includes(A1) && !page.url().includes("#"), "the link opens the assignment's sign-in, asking for the access code: " + page.url());
+await page.getByLabel("Access code").fill(CODE);
 await shot("1-linked");
 await page.getByRole("button", { name: "Continue" }).click();
-await page.getByRole("heading", { name: "Set up this device" }).waitFor({ timeout: 15000 });
-await page.getByRole("button", { name: "Set up device key" }).click();
 await page.getByRole("heading", { name: "Review this assignment" }).waitFor({ timeout: 20000 });
-ok(true, "the code from the printout signs in and the passkey is set up");
+ok(!(await page.getByText("Set up this device").count()), "the code from the printout opens it, with no device to set up");
 
-await page.goto("about:blank"); // the tab with the (virtual) passkey device
-await page.goto(link);
-await page.getByRole("button", { name: "Sign in with your passkey" }).click();
-await page.getByRole("heading", { name: "Review this assignment" }).waitFor({ timeout: 20000 });
-ok(true, "afterwards the same link and the passkey open the assignment");
+const again = await browser.newContext().then((c) => c.newPage());
+await again.goto(link);
+await again.getByLabel("Access code").fill(CODE);
+await again.getByRole("button", { name: "Continue" }).click();
+await again.getByRole("heading", { name: "Review this assignment" }).waitFor({ timeout: 20000 });
+ok(true, "afterwards, on another device, the same link and the same code open it again");
 
 // Guessing doesn't work: the record number, or a made-up token, opens nothing.
 const pw = await browser.newContext().then((c) => c.newPage());
 await pw.goto(H + "/assignee/" + A1);
 await pw.waitForTimeout(2500);
-ok(await pw.getByText("That link isn't a link to an assignment.").count() > 0 && !(await pw.getByLabel("Transfer code").count()), "the record number as a link opens nothing");
+ok(await pw.getByText("That link isn't a link to an assignment.").count() > 0 && !(await pw.getByLabel("Access code").count()), "the record number as a link opens nothing");
 await pw.goto(H + "/assignee/" + "a".repeat(20));
 await pw.waitForTimeout(2500);
 ok(await pw.getByText(/doesn't open any assignment/).count() > 0, "a made-up token opens nothing");
@@ -106,9 +101,9 @@ ok(await pw.getByText(/doesn't open any assignment/).count() > 0, "a made-up tok
 const html = packetHtml({ rec: (await st()).reg[0], code: CODE, link: token, bond: (await st()).bonds[0], from: "Penson Trust", issuer: "Penson Trust", site: H, qr: "<svg/>",
   token: { ledger: "xrpl", tokenId: "000A28486CA45C39D630FCFB23641AB5069684A7AD7C798B" } });
 ok((html.match(/<section class="page/g) || []).length === 1, "the printout is a single letter, no separate code page");
-ok(html.includes(link) && html.includes("<svg/>") && html.includes(CODE), "it carries the assignment's link, its QR code and the transfer code");
+ok(html.includes(link) && html.includes("<svg/>") && html.includes(CODE), "it carries the assignment's link, its QR code and the access code");
 ok(!/sealed envelope|own envelope/i.test(html), "and never mentions a separate sealed envelope");
-ok(html.includes("10,000 units") && html.includes("000A28486CA45C39D630FCFB23641AB5069684A7AD7C798B") && /Receive them in your own wallet/.test(html) && /opt in/.test(html),
+ok(html.includes("10,000 units") && html.includes("000A28486CA45C39D630FCFB23641AB5069684A7AD7C798B") && /Connect your wallet with Xaman/.test(html) && /opt in/.test(html),
   "it explains the units on the XRP Ledger: how many, the token, and how to take them into a wallet");
 const plain = packetHtml({ rec: (await st()).reg[0], code: CODE, link: token, bond: (await st()).bonds[0], from: "Penson Trust", issuer: "Penson Trust", site: H });
 ok(!/units on the/.test(plain), "without tokens switched on, the letter leaves the units out");

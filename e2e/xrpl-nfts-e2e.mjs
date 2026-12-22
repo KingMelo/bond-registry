@@ -11,7 +11,6 @@ import crypto from "node:crypto";
 import { spawn, execSync } from "node:child_process";
 import http from "node:http";
 import { createRequire } from "node:module";
-import { newDevice, signs, created } from "./fake-device.mjs";
 const require = createRequire(new URL("../package.json", import.meta.url));
 const xrpl = require("xrpl");
 const { chromium } = require("playwright");
@@ -241,16 +240,12 @@ ok(pub.nfts?.length >= 5 && pub.nfts.every((x) => !("setting" in x) && !("error"
   ok(!("funds" in pub.nftLedger), "the public registry doesn't get it");
 }
 
-// 9c. The assignee's side, through the assignee portal with a passkey: their own wallet, and a real partial assign-out.
+// 9c. The assignee's side, through the assignee portal with their access code: their own wallet, and a real partial assign-out.
 {
   const hcall = async (path, body) => { const r = await fetch(H + path, { method: "POST", headers: { "Content-Type": "application/json", Origin: H }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(path + " " + r.status + " " + (j.error || "")), { status: r.status }); return j; };
   const hst = async () => (await fetch(H + "/api/state")).json();
-  const phone = newDevice();
   const si = await hcall("/api/holder/signin", { id: "KPII-0001-BD-A00001", passkey: "7KQM-R4XW-9TPH-C2NV" });
-  const cr = created(phone, si.enroll);
-  const kp = await hcall("/api/holder/key/prepare", { token: si.token, ...cr });
-  await hcall("/api/holder/key", { token: si.token, ...cr, assertion: signs(phone, kp.challenge) });
   const tok = si.token;
   // Their own wallet: the NFT is offered there, promptly (the portal asks the issuer service to sync).
   let e = await hcall("/api/holder/nft/wallet", { token: tok, wallet: "rBad" }).then(() => null, (x) => x);
@@ -265,31 +260,27 @@ ok(pub.nfts?.length >= 5 && pub.nfts.every((x) => !("setting" in x) && !("error"
   x = await until("A holds it", async () => { const y = await nftOf("KPII-0001-BD-A00001"); return y?.owner === walletA.classicAddress && y; });
   const parentNft = x.nftId;
 
-  // A partial assign-out of $30,000.00, signed with the assignor's passkey.
+  // A partial assign-out of $30,000.00, by the assignor.
   const hsave = async (token, dev, body) => {
     const full = { base: (await hst()).version, bonds: [], events: [], ...body, token };
     const { sign } = await hcall("/api/holder/prepare", full);
-    return hcall("/api/commit", { ...full, assertions: sign.map((q) => signs(dev, q.challenge)) });
+    return hcall("/api/commit", { ...full, assertions: [] });
   };
   const a1 = (await hst()).reg.find((a) => a.id === "KPII-0001-BD-A00001");
   const child = { id: "KPII-0001-BD-A00001-1", bond: "KPII-0001-BD", parent: a1.id, origin: "AssignOut", assignor: "Company A", party: "Company F",
     contact: "R", position: "", address: "addr", units: 3000000, issuedUnits: 3000000, status: "Issued", created: "Dec 21, 2026",
     accepted: null, docHash: "0x" + "ab".repeat(32), filingRef: null, deliveryRef: null };
-  await hsave(tok, phone, { reg: [{ ...a1, units: a1.units - 3000000 }, child],
+  await hsave(tok, null, { reg: [{ ...a1, units: a1.units - 3000000 }, child],
     events: [{ eid: "e-ao-" + Date.now(), bond: "KPII-0001-BD", id: child.id, t: "now", ev: "AssignedOut", actor: "RELAYER", ref: "—" }] });
   x = await until("parent re-issued for the remainder", async () => { const y = await nftOf("KPII-0001-BD-A00001"); return y?.nftId && y.nftId !== parentNft && y.units === a1.units - 3000000 && y.offerTo === walletA.classicAddress && y; });
   ok(!!x, "after a partial assign-out, the parent's NFT is burned and a new one for the remainder is offered to its wallet");
   ok(!(await nftsOf(walletA.classicAddress)).some((l) => l.NFTokenID === parentNft), "the old NFT is gone from the assignor's wallet");
   ok(!(await nftOf(child.id))?.nftId, "the assign-out has no NFT while it's only an offer");
-  // The new assignee signs in with their transfer code on their own phone and accepts.
+  // The new assignee opens it with their access code and accepts.
   const code2 = (await hcall("/api/holder/assignee-code", { token: tok, id: child.id })).code;
-  const phone2 = newDevice();
   const s2 = await hcall("/api/holder/signin", { id: child.id, passkey: code2 });
-  const c2 = created(phone2, s2.enroll);
-  const k2 = await hcall("/api/holder/key/prepare", { token: s2.token, ...c2 });
-  await hcall("/api/holder/key", { token: s2.token, ...c2, assertion: signs(phone2, k2.challenge) });
   const ch = (await hst()).reg.find((a) => a.id === child.id);
-  await hsave(s2.token, phone2, { reg: [{ ...ch, status: "Accepted", accepted: "now", effective: "holder" }],
+  await hsave(s2.token, null, { reg: [{ ...ch, status: "Accepted", accepted: "now", effective: "holder" }],
     events: [{ eid: "e-ack-" + Date.now(), bond: "KPII-0001-BD", id: child.id, t: "now", ev: "Acknowledged", actor: "RELAYER", ref: "—" }] });
   x = await until("the new assignee's NFT", async () => { const y = await nftOf(child.id); return y?.nftId && y; });
   ok(x && x.units === 3000000 && x.owner === minter, "once the new assignee accepts, their own NFT is issued for $30,000.00 (held for them: no wallet yet)");

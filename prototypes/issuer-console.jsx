@@ -270,7 +270,7 @@ function MailingReturned({ a, issuerId, reload, flash }) {
       <Note>
         The mailing{a.instrumentMail || a.passkeyMail ? " (tracking " + (a.instrumentMail || a.passkeyMail) + ")" : ""} is kept on the record as returned, and
         {" " + a.id} waits for a new one. Correct the address if needed, print the packet again and record the new mailing; the
-        response period starts over from its date. The transfer code and link stay the same.
+        response period starts over from its date. The access code and link stay the same.
       </Note>
       <div className="mt-3 flex gap-5 flex-wrap" style={{ fontSize: 14, color: T.ink }}>
         {[["returned", "Returned to sender"], ["undelivered", "Not delivered (lost, refused or unclaimed)"]].map(([k, l]) => (
@@ -316,7 +316,7 @@ function RecordLink({ issuerId, id, links, setLinks, flash }) {
         <Button variant="quiet" onClick={() => navigator.clipboard.writeText(url).then(() => flash("Link copied."), () => flash("Select the link and copy it."))}>Copy</Button>
       </div>
       <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 4, lineHeight: 1.5 }}>
-        This assignment's own page. It opens only its sign-in: the transfer code the first time, the assignee's passkey after.
+        This assignment's own page. It opens only its sign-in, with the access code on the letter.
         The mailing packet prints it, with a QR code, on the letter.
       </div>
     </div>
@@ -523,7 +523,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
   const pendingOf = (id) =>
     reg.filter((c) => c.parent === id && c.origin === "AssignOut" && PENDING.includes(c.status));
 
-  // One certified mailing carries the instrument and the transfer code together. An assign-out's is
+  // One certified mailing carries the instrument and the access code together. An assign-out's is
   // sent and recorded by its assignor at Holder access, so it's never the issuer's to record.
   const mailingMissing = (a) =>
     a.origin !== "AssignOut" && !TERMINAL.includes(a.status) && !["AwaitingCredential", "CredentialRequested"].includes(a.status) &&
@@ -569,7 +569,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
 
   // Clearing a lockout touches the credential store only.
   // An assignee's passkey can't be reset by anyone: control of the record is theirs alone.
-  const [shownCodes, setShownCodes] = useState({}); // transfer codes the issuer opened on this page
+  const [shownCodes, setShownCodes] = useState({}); // access codes the issuer opened on this page
   const [links, setLinks] = useState({}); // each record's own link token, once asked for
   // A new record's packet needs its link: fetched as soon as its code is on screen.
   useEffect(() => {
@@ -644,7 +644,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
         docHash: rpInstr.hash, docFile: rpInstr.name, reasonDoc: rpDoc.hash, proposedOn: today(),
         assignor: (bonds.find((b) => b.id === a.bond)?.assignor || issuerName) + " (replacement)" }, replacementAnswer: null });
       emit(a.bond, a.id, "ReplacementProposed", "ISSUER", newId + " · " + rpDoc.hash);
-      return done("Proposed. " + a.id + " is replaced by " + newId + " only when " + a.party + " consents with their passkey.");
+      return done("Proposed. " + a.id + " is replaced by " + newId + " only when " + a.party + " consents.");
     }
     const rec = {
       bond: a.bond, id: newId, parent: a.id, origin: "Replacement",
@@ -659,7 +659,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
     setReg((r) => [rec, ...r.map((x) => (x.id === a.id ? { ...x, status: "Superseded", supersededDoc: rpDoc.hash } : x))]);
     emit(a.bond, a.id, "AssignmentReplaced", "ISSUER", rpDoc.hash);
     emit(a.bond, rec.id, "AssignmentIssued", "ISSUER", rec.docHash);
-    done(a.id + " replaced by " + rec.id + ". Mail the new instrument and passkey, then file the UCC-3.");
+    done(a.id + " replaced by " + rec.id + ". Mail the new instrument and its packet with the access code, then file the UCC-3.");
     showPasskey(rec.id, passkey, rec.id + " issued to " + rec.party + ", replacing " + a.id + ".");
   }
 
@@ -728,7 +728,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
     if (rec.filingNumber) emit(activeBond, rec.id, "FilingRecorded", "ISSUER", rec.filingNumber);
     setNUnits(""); setNAssignor(""); setNParty(""); setNContact(""); setNPosition(""); setNAddress(""); setNDoc(null); setNUcc(""); setNUccDoc(null);
     setTab("records");
-    flash(rec.id + " issued. Mail the instrument and passkey document together by certified post, then record the tracking number.");
+    flash(rec.id + " issued. Mail the instrument and the printed packet with its access code together by certified post, then record the tracking number.");
     showPasskey(rec.id, passkey, rec.id + " issued to " + rec.party + ".", rec);
   }
 
@@ -1023,7 +1023,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
 
             <div className="mt-4">
               <Note kind="caution">
-                After issuing: mail the signed instrument and the printed packet (with the transfer code) together
+                After issuing: mail the signed instrument and the printed packet (with the access code) together
                 in one certified mailing and record its tracking number. If the UCC-3 isn't filed yet,
                 record it on the assignment once it is.
               </Note>
@@ -1257,17 +1257,17 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
 
       {/* ============ switch bond ============ */}
       {sheet?.k === "passkey" && (
-        <Sheet title="Transfer code" onClose={() => setSheet(null)}>
+        <Sheet title="Access code" onClose={() => setSheet(null)}>
           <p style={{ color: T.inkSoft, fontSize: 14, lineHeight: 1.6, marginBottom: 14 }}>{sheet.why}</p>
           <Label>Assignment</Label>
           <div style={{ fontSize: 15, color: T.ink, marginBottom: 14, fontVariantNumeric: "tabular-nums" }}>{sheet.id}</div>
-          <Label>Transfer code</Label>
+          <Label>Access code</Label>
           <div className="px-3 py-4 mb-4 text-center" style={{ border: "2px solid " + T.ink, borderRadius: 2, background: T.white,
             fontSize: 24, letterSpacing: "0.08em", color: T.ink, fontVariantNumeric: "tabular-nums", userSelect: "all" }}>
             {sheet.passkey}
           </div>
           <Note kind="warn">
-            Print the mailing packet: one letter with this assignment's entries, its link and QR code, this transfer code
+            Print the mailing packet: one letter with this assignment's entries, its link and QR code, this access code
             and how to take its units on the ledger. Send it in the same certified mailing as the signed instrument. You can
             show the code and print the packet again from the record until the assignee uses it.
           </Note>
@@ -1361,12 +1361,12 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
               ["Document hash", (a.docFile ? a.docFile + " · " : "") + shortHash(a.docHash)],
               ["UCC-3 filing", a.filingNumber ? a.filingNumber + (a.filedBy ? " · filed by " + a.filedBy : "") : a.filingRef ? shortHash(a.filingRef) : "Not yet filed"],
               ["Delivery ref", a.deliveryRef ? shortHash(a.deliveryRef) : "—"],
-              ["Assignee's device key", a.deviceKey?.fingerprint ? a.deviceKey.fingerprint + (a.deviceKey.since ? " · since " + a.deviceKey.since : "")
-                : a.deviceKey?.cleared ? "Reset " + a.deviceKey.cleared + " · waiting for the assignee's new device" : "Not set up yet"],
+              ["Opened by the assignee", a.opened ? "Yes" : "Not yet"],
+              ["Assignee's wallet", a.wallet || "Not connected"],
               ...(a.instrumentMail && a.passkeyMail && a.instrumentMail !== a.passkeyMail
-                ? [["Instrument mail", a.instrumentMail], ["Passkey mail", a.passkeyMail]]
+                ? [["Instrument mail", a.instrumentMail], ["Access code mail", a.passkeyMail]]
                 : [["Certified mailing", (a.passkeyMail || a.instrumentMail)
-                    ? (a.passkeyMail || a.instrumentMail) + (isChild ? " · passkey (instrument from the assignor)" : " · instrument and passkey")
+                    ? (a.passkeyMail || a.instrumentMail) + (isChild ? " · access code (instrument from the assignor)" : " · instrument and access code")
                     : "Not yet mailed"]]),
             ]} />
             {nftLedger && (nftLedger.model === "units" ? <UnitsPanel issuerId={issuerId} a={a} nfts={nfts} ledger={nftLedger} flash={flash} />
@@ -1381,7 +1381,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
             {a.credLocked && (
               <div className="mt-4">
                 <Note kind="warn">
-                  The transfer code is locked after 5 wrong tries. It opens again by itself within
+                  The access code is locked after 5 wrong tries. It opens again by itself within
                   an hour, so the assignee doesn't need you. If you've heard from them and it's
                   them, you can clear it sooner.
                 </Note>
@@ -1397,12 +1397,11 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
 
             {a.accessCode === "unused" && !TERMINAL.includes(a.status) && (
               <div className="mt-5">
-                <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 8 }}>Transfer code and mailing packet</div>
+                <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 8 }}>Access code and mailing packet</div>
                 <Note>
-                  {a.party} opens this assignment at its own link (below) with this transfer code, then
-                  accepts or rejects it with their passkey. The code works once;
-                  it's available here until they use it. The mailing packet is one letter with everything they need:
-                  this assignment's entries, its link and QR code, the transfer code, and how to take its units.
+                  {a.party} opens this assignment at its own link (below) with this access code, and can connect their wallet
+                  there to receive the units. It's shown here until they first open it. The mailing packet is one letter with everything they need:
+                  this assignment's entries, its link and QR code, the access code, and how to take its units.
                   {isChild ? " " + a.assignor + " mails it with the signed instrument." : " Mail it with the signed instrument."}
                 </Note>
                 <div className="mt-3">
@@ -1419,7 +1418,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                     </>
                   ) : (
                     <Button variant="quiet" onClick={() => api.revealAccessCode(issuerId, a.id)
-                      .then((r) => { setShownCodes((m) => ({ ...m, [a.id]: r.code })); setLinks((m) => ({ ...m, [a.id]: r.link })); }).catch((e) => flash(e.message))}>Show transfer code</Button>
+                      .then((r) => { setShownCodes((m) => ({ ...m, [a.id]: r.code })); setLinks((m) => ({ ...m, [a.id]: r.link })); }).catch((e) => flash(e.message))}>Show access code</Button>
                   )}
                 </div>
               </div>
@@ -1431,7 +1430,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
               <div className="mt-5" data-testid="delete-record">
                 <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 8 }}>Delete this assignment</div>
                 <Note>
-                  No delivery receipt is on record, so {a.id} can still be deleted: the record, its transfer code, link and history go,
+                  No delivery receipt is on record, so {a.id} can still be deleted: the record, its access code, link and history go,
                   {TERMINAL.includes(a.status) ? " (its amount already went back)" : " and " + usd(a.units) + " goes back to " + (a.origin === "AssignOut" ? a.parent : "the bond")}.
                   The bond's log keeps a line saying it was deleted. This can't be undone.
                 </Note>
@@ -1479,8 +1478,8 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                 ]} />
                 <div className="mt-3" style={{ fontSize: 13, color: T.inkSoft, lineHeight: 1.55 }}>
                   {a.lockKind === "pledge" && a.pledgeClaimed
-                    ? "Only " + a.pledgeTo + " can release this pledge, with their own passkey. The issuer can't unlock it."
-                    : "Only the assignee can unlock it, with their passkey. The issuer can't."}
+                    ? "Only " + a.pledgeTo + " can release this pledge. The issuer can't unlock it."
+                    : "Only the assignee can unlock it. The issuer can't."}
                 </div>
               </div>
             )}
@@ -1494,7 +1493,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                 <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 8 }}>Delivery receipt</div>
                 <Field label="Certified mail number" value={iMail} onChange={setIMail}
                   placeholder="9407 1000 0000 0000 0000 00" mono
-                  hint="One mailing: the signed instrument and the printed packet with the transfer code." />
+                  hint="One mailing: the signed instrument and the printed packet with the access code." />
                 <Field label="Date sent" type="date" value={iMailOn} onChange={setIMailOn}
                   hint={a.party + " has 30 days from this date to accept or reject. If no authenticated response comes, the register records only that."} />
                 <FileHash label="Certified mail receipt (optional)" value={iMailDoc} onChange={setIMailDoc}
@@ -1524,8 +1523,8 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
               <div className="mt-5">
                 <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 8 }}>Certified mailing</div>
                 <Note>
-                  Not recorded yet. {a.assignor} mails the instrument and the transfer code to {a.party} and records the
-                  mail number and date at Assignee access, signed with their passkey. The 30 days run from that date.
+                  Not recorded yet. {a.assignor} mails the instrument and the access code to {a.party} and records the
+                  mail number and date at Assignee access. The 30 days run from that date.
                   Nothing for you to do here.
                 </Note>
               </div>
@@ -1537,7 +1536,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                 {isChild ? (
                   <Note>
                     Not recorded yet. An assign-out's UCC-3 is its assignor's: {a.assignor} records it at Assignee access,
-                    with the filing number and the filed copy, signed with their passkey. Nothing for you to do here.
+                    with the filing number and the filed copy. Nothing for you to do here.
                   </Note>
                 ) : (
                   <>
@@ -1562,7 +1561,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                   <div>
                     <Note>
                       Proposed {a.replacement.proposedOn}: replace with {a.replacement.newId} to {a.replacement.party}.
-                      Waiting for {a.party} to consent or decline with their passkey. Nothing changes until they consent.
+                      Waiting for {a.party} to consent or decline. Nothing changes until they consent.
                     </Note>
                     <div className="mt-3">
                       <Button variant="quiet" onClick={() => {
@@ -1580,7 +1579,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                     <Note kind="caution">
                       For a court order, death, bankruptcy, lost instrument or legal successor.{" "}
                       {a.status === "Accepted"
-                        ? "It's in effect, so this is a proposal: " + a.party + " must consent with their passkey before it becomes Superseded and a new record is issued for the same " + usd(a.units) + "."
+                        ? "It's in effect, so this is a proposal: " + a.party + " must consent before it becomes Superseded and a new record is issued for the same " + usd(a.units) + "."
                         : "This record becomes Superseded and a new record is issued for the same " + usd(a.units) + "."}{" "}
                       The amount can't change.
                     </Note>

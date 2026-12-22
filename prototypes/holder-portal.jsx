@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { createDeviceKey, signWithDevice, passkeysAvailable } from "../src/passkey.js";
+import { signWithDevice } from "../src/passkey.js";
 import { nextChildId } from "../src/registry.jsx";
 import { CantonSetup, CantonKeys, CantonAsk, CantonRecord, signWaiting } from "./canton-keys-ui.jsx";
 import { printPacket, packetToken } from "../src/print-packet.js";
@@ -33,8 +33,8 @@ const mono = "'IBM Plex Mono', ui-monospace, monospace";
 const usd = dollars;
 
 const MAX_ATTEMPTS = 5;
-// A locked transfer code opens again by itself; nobody has to clear it.
-const lockedSay = (wait) => "This transfer code is locked after " + MAX_ATTEMPTS + " wrong tries. It opens again by itself in "
+// A locked access code opens again by itself; nobody has to clear it.
+const lockedSay = (wait) => "This access code is locked after " + MAX_ATTEMPTS + " wrong tries. It opens again by itself in "
   + (wait > 1 ? "about " + wait + " minutes" : "a minute") + "; check the code in your mailing and try then.";
 const REJECTION_MIN = 255; // characters: a rejection explains itself
 
@@ -118,10 +118,10 @@ function Button({ children, onClick, variant = "solid", disabled, danger }) {
 }
 
 /**
- * A transfer code as it's typed or pasted: capitals, the dashes put in for them, and only the characters a
+ * An access code as it's typed or pasted: capitals, the dashes put in for them, and only the characters a
  * code can hold (no I, L, O, 0 or 1, so nothing to mix up). Spaces, dashes and other stray characters fall away.
  */
-export function formatTransferCode(v) {
+export function formatAccessCode(v) {
   const chars = String(v || "").toUpperCase().replace(/[^ABCDEFGHJKMNPQRSTUVWXYZ2-9]/g, "").slice(0, 16);
   return (chars.match(/.{1,4}/g) || []).join("-");
 }
@@ -184,7 +184,7 @@ function UccForm({ forWhom, onSave }) {
         if (!num.trim()) return setErr("Enter the filing number.");
         if (!doc) return setErr("Attach the filed UCC-3.");
         onSave({ filingNumber: num.trim(), filingDoc: doc.hash, filingFile: doc.name, filedOn: today() });
-      }}>Record UCC-3: confirm with your passkey</Button>
+      }}>Record UCC-3</Button>
     </div>
   );
 }
@@ -194,7 +194,7 @@ const isoToday = () => new Date().toISOString().slice(0, 10);
 
 /**
  * One line of the record you can fill in place: it shows what's recorded; Edit opens its fields right
- * there; Confirm signs it with your passkey. Once recorded it can't be edited again.
+ * there; Confirm records it. Once recorded it can't be edited again.
  */
 function EditRow({ label, value, canEdit, children, onConfirm, onCancel, editing, setEditing, err }) {
   return (
@@ -213,7 +213,7 @@ function EditRow({ label, value, canEdit, children, onConfirm, onCancel, editing
           {children}
           {err && <p style={{ color: T.red, fontSize: 14, margin: "0 0 10px" }}>{err}</p>}
           <div className="flex gap-3">
-            <Button onClick={onConfirm}>Confirm with your passkey</Button>
+            <Button onClick={onConfirm}>Confirm</Button>
             <Button variant="quiet" onClick={() => { setEditing(false); onCancel?.(); }}>Cancel</Button>
           </div>
         </div>
@@ -289,7 +289,7 @@ function ReceiptRow({ rec, knownMail, onSave }) {
 
 // ---------------------------------------------------------------- the first-time tour
 // A short guided tour of the review screen for a new assignee, offered right after they set up their
-// passkey. Each tip spotlights one part of the screen ([data-tour="…"]); Esc or "Skip tour" ends it.
+// access code. Each tip spotlights one part of the screen ([data-tour="…"]); Esc or "Skip tour" ends it.
 const TOUR_SEEN = "assignee-tour-seen";
 const tourSeen = () => { try { return localStorage.getItem(TOUR_SEEN) === "1"; } catch { return false; } };
 const markTourSeen = () => { try { localStorage.setItem(TOUR_SEEN, "1"); } catch { /* fine without it */ } };
@@ -300,7 +300,7 @@ function TourOffer({ onStart, onSkip }) {
     <div role="dialog" aria-modal="true" aria-label="Tour" style={{ position: "fixed", inset: 0, zIndex: 1000, background: "rgba(20,24,30,0.55)",
       display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
       <div style={{ background: T.white, borderRadius: 3, maxWidth: 380, width: "100%", padding: "20px 20px 16px", fontFamily: sans, boxShadow: "0 8px 30px rgba(0,0,0,0.25)" }}>
-        <div style={{ fontFamily: serif, fontSize: 21, color: T.ink, marginBottom: 6 }}>Your passkey is set up</div>
+        <div style={{ fontFamily: serif, fontSize: 21, color: T.ink, marginBottom: 6 }}>Your assignment is open</div>
         <p style={{ fontSize: 14, color: T.inkSoft, lineHeight: 1.55, margin: "0 0 16px" }}>
           {seen ? "You've taken the tour on this device before. Skip it, or take it again:"
             : "First assignment here? A quick tour shows what to check, how to record your delivery receipt, and how to accept or reject. It takes about a minute."}
@@ -486,7 +486,7 @@ function HolderUnits({ rec, nfts, ledger, token, flash }) {
       <Rows data={[
         ...(held.length ? held.map((h) => ["Units", Number(h.units).toLocaleString("en-US") + (h.heldByRegistry ? ", held for you by the registry" : ", in " + short(h.address))])
           : [["Units", "Issued once your assignment takes effect"]]),
-        me?.wallet && ["Your wallet", me.wallet],
+        (me?.connected || me?.wallet) && ["Your wallet", me.connected || me.wallet],
         bondToken && ["Token", <a href={bondToken.url} target="_blank" rel="noreferrer" style={linkStyle}>{short(bondToken.tokenId)}</a>],
       ]} />
       {me?.wallet && held.some((h) => h.heldByRegistry) && rec.status === "Accepted" && (
@@ -497,37 +497,108 @@ function HolderUnits({ rec, nfts, ledger, token, flash }) {
           <button style={{ fontSize: 13, color: T.inkSoft, background: "none", border: "none", textDecoration: "underline", cursor: "pointer", padding: 0 }}
             onClick={async () => { try { await api.holderNftRequest(token, true); load(); flash("Withdrawn."); } catch (e) { flash(e.message); } }}>Withdraw</button>
         </div>)}
-      {me && !me.passkey && <div className="mt-3" style={{ fontSize: 13, color: T.ink }}>Secure your assignment with a passkey first; then you can name the wallet your units go to.</div>}
-      {me?.passkey && (
-        <div className="mt-3">
-          {!editing ? (
-            <button style={{ fontSize: 13, color: T.inkSoft, background: "none", border: "none", textDecoration: "underline", textUnderlineOffset: 2, cursor: "pointer", padding: 0 }}
-              onClick={() => { setWallet(""); setChoice(at); setEditing(true); }}>
-              {me.wallet ? "Lost your wallet, or want them in another one?" : "Receive them in your own wallet"}</button>
-          ) : (
-            <div>
-              {on.length > 1 && (
-                <div className="mb-3">
-                  <div style={{ fontSize: 13, color: T.ink, marginBottom: 4 }}>Ledger</div>
-                  <div className="flex gap-4 flex-wrap">
-                    {on.map((l) => (
-                      <label key={l} className="flex items-center gap-2" style={{ fontSize: 14, color: T.ink, cursor: "pointer" }}>
-                        <input type="radio" name="units-ledger" checked={pick === l} onChange={() => setChoice(l)} />{ledgerName(ledger, l)}
-                      </label>))}
-                  </div>
-                  {pick !== at && <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 4 }}>The issuer approves a move to another ledger first.</div>}
-                </div>
-              )}
-              <Field label={"Your " + (say[pick] || say.xrpl)[0]} value={wallet} onChange={setWallet} placeholder={(say[pick] || say.xrpl)[1]} mono />
-              {me.wallet && pick === at && <div style={{ fontSize: 12, color: T.inkSoft, marginBottom: 8, lineHeight: 1.5 }}>
-                The registry takes your units back from {short(me.wallet)} and sends them to this wallet. Add the token in the new wallet first.</div>}
-              <div className="flex gap-3">
-                <Button disabled={busy || !wallet.trim()} onClick={save}>{busy ? "Saving…" : "Save"}</Button>
-                <Button variant="quiet" onClick={() => { setEditing(false); setChoice(""); }}>Cancel</Button>
-              </div>
-            </div>
-          )}
-        </div>
+      {me && !me.connected && <div className="mt-3" style={{ fontSize: 13, color: T.ink }}>Connect your wallet above to receive them.</div>}
+    </div>
+  );
+}
+
+/** A request waiting in Xaman: its QR code and link, checked every couple of seconds until it's answered. */
+function XamanRequest({ req, token, title, children, onSigned, onCancel }) {
+  const [state, setState] = useState("pending");
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    let stop = false, t;
+    const tick = async () => {
+      if (stop) return;
+      try {
+        const r = await api.holderXamanCheck(token, req.uuid);
+        if (stop) return;
+        if (r.state === "signed") { stop = true; return onSigned(req.uuid, r.account); }
+        if (r.state !== "pending") { stop = true; return setState(r.state); }
+        setErr("");
+      } catch (e) { setErr(e.message); }
+      t = setTimeout(tick, 2000);
+    };
+    t = setTimeout(tick, 1500);
+    return () => { stop = true; clearTimeout(t); };
+  }, [req.uuid]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div role="dialog" aria-modal="true" aria-label={title} data-testid="xaman-request" style={{ position: "fixed", inset: 0, zIndex: 1000, background: "rgba(20,24,30,0.55)",
+      display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+      <div style={{ background: T.white, borderRadius: 3, maxWidth: 400, width: "100%", padding: "20px 20px 16px", fontFamily: sans, boxShadow: "0 8px 30px rgba(0,0,0,0.25)" }}>
+        <div style={{ fontFamily: serif, fontSize: 21, color: T.ink, marginBottom: 6 }}>{title}</div>
+        <div style={{ fontSize: 14, color: T.inkSoft, lineHeight: 1.55, marginBottom: 12 }}>{children}</div>
+        {state === "pending" ? (
+          <div className="flex gap-4 items-center flex-wrap">
+            {req.qr && <img src={req.qr} alt="Scan with Xaman" width={150} height={150} />}
+            <div style={{ fontSize: 13, color: T.ink, lineHeight: 1.6 }}>Scan this with Xaman, or <a href={req.link} target="_blank" rel="noreferrer" style={linkStyle}>open the request</a> on this device.
+              <div style={{ color: T.inkSoft, marginTop: 4 }}>Waiting for you to approve it…</div></div>
+          </div>
+        ) : (
+          <div style={{ fontSize: 14, color: T.red, lineHeight: 1.55 }}>The request was {state}. Nothing was changed.</div>
+        )}
+        {err && <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 8 }}>{err}</div>}
+        <div className="mt-4"><Button variant="quiet" onClick={onCancel}>{state === "pending" ? "Cancel" : "Close"}</Button></div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The assignee's wallet. Connecting one (in Xaman, which proves it's theirs) is where their units or NFT
+ * go; from then on every action on the assignment is approved in Xaman from it, so the printed access
+ * code alone only opens the page. Replacing it takes the current wallet's approval.
+ */
+function HolderWallet({ token, lender, flash, units, onChange }) {
+  const [me, setMe] = useState(null);
+  const [req, setReq] = useState(null); // { kind: "connect" | "replace", uuid, link, qr, current? , first? }
+  const [busy, setBusy] = useState(false);
+  const load = () => api.holderMine(token).then(setMe).catch(() => {});
+  useEffect(() => { load(); }, [token]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!me) return null;
+  const start = async () => {
+    setBusy(true);
+    try { setReq({ kind: "connect", ...(await api.holderWalletStart(token)) }); } catch (e) { flash(e.message); } finally { setBusy(false); }
+  };
+  const finish = async (uuid, approval) => {
+    try {
+      const r = await api.holderWalletFinish(token, uuid, approval);
+      if (r.needsApproval) return setReq({ kind: "replace", first: uuid, ...r.needsApproval });
+      setReq(null); await load(); if (onChange) await onChange();
+      flash(r.replaced ? "Wallet replaced: " + r.wallet + "." : "Wallet connected: " + r.wallet + ". From now on you approve your actions here in Xaman.");
+    } catch (e) { setReq(null); flash(e.message); }
+  };
+  const what = lender ? "the pledge" : "this assignment";
+  return (
+    <div className="mt-6" data-testid="holder-wallet">
+      <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 6 }}>Your wallet</div>
+      {me.wallet ? (
+        <>
+          <Rows data={[["XRP Ledger wallet", <span style={{ fontVariantNumeric: "tabular-nums", wordBreak: "break-all" }}>{me.wallet}</span>]]} />
+          <p style={{ fontSize: 13, color: T.inkSoft, lineHeight: 1.6, margin: "8px 0 0" }}>
+            You approve every action on {what} in Xaman, from this wallet. The access code on your letter only opens this page.
+          </p>
+          {me.xaman && <div className="mt-2"><button style={{ fontSize: 13, color: T.inkSoft, background: "none", border: "none", textDecoration: "underline", cursor: "pointer", padding: 0 }}
+            disabled={busy} onClick={start}>Use a different wallet</button></div>}
+        </>
+      ) : (
+        <>
+          <p style={{ fontSize: 13, color: T.inkSoft, lineHeight: 1.6, margin: "0 0 10px" }}>
+            {units ? "Connect your XRP Ledger wallet to receive your " + (units === "units" ? "units" : "NFT") + ". " : ""}
+            Until you do, the access code on your letter opens {what} and confirms your actions. Once a wallet is connected,
+            you approve each action in Xaman from it, so the letter alone can't change anything.
+          </p>
+          {me.xaman ? <Button disabled={busy} onClick={start}>{busy ? "Opening Xaman…" : "Connect your wallet with Xaman"}</Button>
+            : <div style={{ fontSize: 13, color: T.inkSoft }}>Connecting a wallet isn't available on this site yet.</div>}
+        </>
+      )}
+      {req && (
+        <XamanRequest req={req} token={token} title={req.kind === "replace" ? "Approve in your current wallet" : "Connect your wallet"}
+          onSigned={(uuid) => (req.kind === "replace" ? finish(req.first, uuid) : finish(uuid))} onCancel={() => setReq(null)}>
+          {req.kind === "replace"
+            ? <>Approve the change from the wallet connected now, <span style={{ wordBreak: "break-all" }}>{req.current}</span>.</>
+            : <>Sign in with the wallet you want to use. Nothing is sent or charged.</>}
+        </XamanRequest>
       )}
     </div>
   );
@@ -548,7 +619,7 @@ function MailingBack({ rec, onSave }) {
     <div className="mt-3" data-testid="mailing-back">
       <div style={{ fontSize: 13, color: T.ink, lineHeight: 1.55, marginBottom: 8 }}>
         The mailing stays on the record as returned and you can mail it again: print the packet with the new address and record the new mailing.
-        The transfer code stays the same.
+        The access code stays the same.
       </div>
       <div className="flex gap-4 flex-wrap mb-2" style={{ fontSize: 14, color: T.ink }}>
         {[["returned", "Returned to sender"], ["undelivered", "Not delivered"]].map(([k, l]) => (
@@ -838,10 +909,9 @@ const cantonUi = { T, serif, sans, Button, Field, Rows, Note };
 const cantonLink = { color: T.ink, textDecoration: "underline", textUnderlineOffset: 2, background: "none", border: "none", padding: 0, cursor: "pointer", fontSize: 13 };
 
 export default function HolderPortal() {
-  // The signed-in record's session and device key. Every save is signed on the device first: the
-  // server says what to sign (what the contract will check), the device signs, the save carries it.
+  // The signed-in record's session. The server says what each save does; once a wallet is connected,
+  // the assignee approves it in Xaman (older passkey-secured records sign on their device).
   const session = useRef(null);
-  const [device, setDevice] = useState(null); // { fingerprint } once this record has a device key
   // Canton (pilot): the record's standing there, when the registry runs with it switched on.
   const [canton, setCanton] = useState(null);
   const loadCanton = async () => {
@@ -886,11 +956,19 @@ export default function HolderPortal() {
     return nums.length ? nums.join(" · ") + (nums.length === 1 && a.origin !== "AssignOut" ? " (instrument and access code)" : "") : "Recorded";
   };
   const [signing, setSigning] = useState(false);
+  const [approving, setApproving] = useState(null); // { req, resolve, reject } while a save waits on Xaman
   const beforeCommit = async (body) => {
     const s = session.current;
     if (!s) return null; // only an access request goes without a session
     const { sign } = await api.holderPrepare({ ...body, token: s.token });
     if (!sign.length) return { token: s.token };
+    // A connected wallet approves the save in Xaman.
+    if (sign.some((x) => x.wallet)) {
+      const what = [...new Set(sign.map((x) => x.fn.replace(/([A-Z])/g, " $1").toLowerCase()))].join(", ");
+      const req = await api.holderApprove(s.token, sign.map((x) => x.challenge), what);
+      const uuid = await new Promise((resolve, reject) => setApproving({ req, resolve, reject, what }));
+      return { token: s.token, approval: uuid };
+    }
     setSigning(true);
     try {
       const assertions = [];
@@ -939,7 +1017,7 @@ export default function HolderPortal() {
     return [(new URLSearchParams(window.location.search).get("id") || "").trim().toUpperCase(), ""];
   });
   const [qId, setQId] = useState(linkedId);
-  // The first-time tour of the review screen: offered once the new assignee's passkey is set up.
+  // The first-time tour of the review screen: offered when a new assignee first opens it.
   const [tour, setTour] = useState(null); // null | "offer" | "on"
   const tourSteps = (rec) => [
     { target: "amount", title: "Your amount",
@@ -947,13 +1025,13 @@ export default function HolderPortal() {
     { target: "details", title: "The details on record",
       body: "Who assigned it and to whom, the date, the UCC-3 and the certified mailing. The document hash is the signed instrument's fingerprint; the Verify tab checks your copy against it." },
     { target: "receipt", title: "Record your delivery receipt",
-      body: "Choose Edit, enter the certified mail number, the date you received the mailing, and attach the receipt. Confirm with your passkey; it's recorded on the register." },
+      body: "Choose Edit, enter the certified mail number, the date you received the mailing, and attach the receipt. Confirm, and it's recorded on the register." },
     { target: "accept", title: "Accept",
-      body: "If everything matches, accept. Your device asks you to confirm with your passkey, and the acceptance is recorded." },
+      body: "If everything matches, accept, and the acceptance is recorded. A response isn't required." },
     { target: "reject", title: "Or reject",
       body: "If it isn't right, reject it with a written reason of at least " + REJECTION_MIN + " characters. The amount goes back to " + (rec.origin === "AssignOut" ? "the assignor" : "the bond") + ". Rejecting is final." },
     { target: null, title: "That's it",
-      body: "Sign in any time with your assignment ID and your passkey. Keep the passkey safe: nobody can reset or replace it, not even the issuer. Once it's in effect you can assign portions onward, record UCC-3s and print mailing packets from your record. Reopen this tour from the link at the bottom of the review screen." },
+      body: "Sign in any time with your assignment ID and the access code on your letter; keep the letter private. Connect your wallet so the units come to you and the letter alone can't change anything. Once it's in effect you can assign portions onward, record UCC-3s and print mailing packets from your record. Reopen this tour from the link at the bottom of the review screen." },
   ];
   const [qKey, setQKey] = useState("");
   const [qErr, setQErr] = useState("");
@@ -1036,7 +1114,7 @@ export default function HolderPortal() {
 
   /* --- sign in --- */
   // Holder access: the assignment ID first. The server says what opens it: the one-time transfer
-  // code (until a passkey is set up), or the passkey itself.
+  // access code on the letter (or, for a record secured before codes were reusable, its passkey).
   const [qStep, setQStep] = useState(null); // null | { mode: "code" } | { mode: "passkey", ... }
   const autoStarted = useRef(false);
   useEffect(() => {
@@ -1064,18 +1142,17 @@ export default function HolderPortal() {
   }
 
   async function opened(id, res) {
-    // A pledge's lender signs in as the record's ID with ~P: the same record, their own passkey.
+    // A pledge's lender signs in as the record's ID with ~P: the same record, their own access code.
     const lender = id.endsWith("~P"), base = lender ? id.slice(0, -2) : id;
     const fresh = (await reload().catch(() => null))?.reg.find((a) => a.id === base) || reg.find((a) => a.id === base);
     if (!fresh) return setQErr("No assignment with that ID is on the register.");
     setQErr(""); setQKey(""); setQStep(null);
-    session.current = { id: lender ? id : fresh.id, lender, token: res.token, rpId: res.rpId, enroll: res.enroll };
+    session.current = { id: lender ? id : fresh.id, lender, token: res.token, rpId: res.rpId };
     api.holderMine(res.token).then(setMyMail).catch(() => setMyMail(null));
-    setDevice(res.device);
     setOpenId(fresh.id);
     setCanton(null);
-    if (res.device) await afterPasskey(fresh);
-    else setView("device");
+    await afterPasskey(fresh);
+    if (!lender && fresh.status === "Issued") setTour("offer");
   }
 
   async function signInWithCode() {
@@ -1087,7 +1164,7 @@ export default function HolderPortal() {
         await reload().catch(() => {});
         setQErr(lockedSay(res.wait));
       } else if (res.code === "mismatch") {
-        setQErr("That transfer code doesn't match. " + res.left + (res.left === 1 ? " attempt" : " attempts") + " remaining before it locks.");
+        setQErr("That access code doesn't match. " + res.left + (res.left === 1 ? " attempt" : " attempts") + " remaining before it locks.");
       } else {
         setQErr(res.error || "Sign-in failed.");
       }
@@ -1108,29 +1185,6 @@ export default function HolderPortal() {
       setQErr(e.message);
       if (/took too long/.test(e.message)) setQStep(null);
     } finally { setQBusy(false); }
-  }
-
-  // First sign-in on this record: the device makes a key, then signs its registration with it.
-  const [devErr, setDevErr] = useState("");
-  const [devBusy, setDevBusy] = useState(false);
-  async function setUpDevice() {
-    const s = session.current;
-    if (!s?.enroll) return;
-    setDevErr(""); setDevBusy(true);
-    try {
-      const made = await createDeviceKey(s.enroll);
-      const { challenge } = await api.holderKeyPrepare({ token: s.token, ...made });
-      const assertion = await signWithDevice({ challenge, credId: made.credId, rpId: s.rpId });
-      const r = await api.holderKey({ token: s.token, ...made, assertion });
-      setDevice({ fingerprint: r.fingerprint, credId: r.credId, since: r.since });
-      await reload().catch(() => {});
-      flash("Passkey set up. The transfer code no longer works; from now on your passkey opens this assignment.");
-      const st = await loadCanton();
-      if (st?.enabled && st.onCanton && !st.party) return setView("cantonSetup");
-      if (s.lender) return setView("lender");
-      setView(open?.status === "Issued" ? "claim" : "position");
-      if (open?.status === "Issued") setTour("offer");
-    } catch (e) { setDevErr(e.message); } finally { setDevBusy(false); }
   }
 
   // The holder confirms the assignment now instead of waiting out the response period.
@@ -1187,7 +1241,7 @@ export default function HolderPortal() {
       address: aAddress.trim(),
       units: u,
       issuedUnits: u,
-      status: "Issued", // open to the assignee at once: they claim it with the transfer code
+      status: "Issued", // open to the assignee at once: they open it with the access code
       created: today(),
       accepted: null,
       docHash: aDoc.hash, // SHA-256 of the signed child instrument
@@ -1211,20 +1265,20 @@ export default function HolderPortal() {
   }
 
   // The holder records a UCC-3: on their own record, or on an assign-out they made. Saved like any
-  // other change, so their passkey signs it and it's recorded with the filed copy's hash.
+  // other change, and it's recorded with the filed copy's hash.
   const [uccFor, setUccFor] = useState(null);
   function recordUcc(rec, f) {
     const by = open.party; // whoever is signed in filed it: the holder, for their record or an assign-out they made
     setReg((r) => r.map((a) => (a.id === rec.id ? { ...a, ...f, filedBy: by } : a)));
     emit(rec.bond, rec.id, "FilingRecorded", "HOLDER", f.filingNumber);
-    flash("UCC-3 " + f.filingNumber + " recorded. Confirm with your passkey; it's recorded with the filed copy's hash.");
+    flash("UCC-3 " + f.filingNumber + " recorded with the filed copy's hash.");
     if (canton?.enabled && canton.party) runCanton({ wait: true });
   }
 
   function recordMailingOf(child, f) {
     setReg((r) => r.map((a) => (a.id === child.id ? { ...a, ...f } : a)));
     emit(child.bond, child.id, "DeliveryRecorded", "HOLDER", "sent " + f.mailedOn);
-    flash("Mailing recorded: sent " + f.mailedOn + ". Confirm with your passkey." + (f.mailingDoc ? "" : " Attach the certified mail receipt whenever you have it."));
+    flash("Mailing recorded: sent " + f.mailedOn + "." + (f.mailingDoc ? "" : " Attach the certified mail receipt whenever you have it."));
     if (canton?.enabled && canton.party) runCanton({ wait: true });
   }
 
@@ -1232,20 +1286,20 @@ export default function HolderPortal() {
   function attachReceiptOf(child, f) {
     setReg((r) => r.map((a) => (a.id === child.id ? { ...a, ...f } : a)));
     emit(child.bond, child.id, "MailReceiptAttached", "HOLDER", f.mailingDoc);
-    flash("Certified mail receipt attached. Confirm with your passkey; only its hash is kept.");
+    flash("Certified mail receipt attached. Only its hash is kept.");
     if (canton?.enabled && canton.party) runCanton({ wait: true });
   }
 
   function recordReceipt(rec, f) {
     setReg((r) => r.map((a) => (a.id === rec.id ? { ...a, ...f } : a)));
     emit(rec.bond, rec.id, "ReceiptRecorded", "HOLDER", "received " + f.receivedOn);
-    flash("Delivery receipt recorded. Confirm with your passkey; it's recorded with the receipt's hash.");
+    flash("Delivery receipt recorded with the receipt's hash.");
     if (canton?.enabled && canton.party) runCanton({ wait: true });
   }
 
   function cancelAssignOut(child) {
-    // Only until the assignee has claimed it (set up their device on it).
-    if (child.status !== "Issued" || child.deviceKey?.fingerprint) return;
+    // Only until the assignee has opened it with their access code.
+    if (child.status !== "Issued" || child.opened) return;
     if (open.status === "PendingRedemption") return;
     // Units go back; the parent's status is never touched, so a lock stays a lock.
     setReg((r) => r.map((a) => {
@@ -1358,8 +1412,7 @@ export default function HolderPortal() {
           <div>
             <h1 style={{ fontFamily: serif, fontSize: 27, color: T.ink, lineHeight: 1.25 }}>Open your assignment</h1>
             <p style={{ color: T.inkSoft, fontSize: 15, lineHeight: 1.6, margin: "10px 0 22px", maxWidth: "62ch" }}>
-              Enter the assignment ID from your instrument. The first time, you'll use the one-time transfer
-              code from your mailing and set up a passkey; after that, your passkey opens it.
+              Enter the assignment ID from your instrument and the access code printed on the letter that came with it.
             </p>
 
             <Field label="Assignment ID" value={qId} onChange={(v) => { setQId(v); setQStep(null); setQErr(""); }} placeholder="KJPII-0001-BD-A00001" mono />
@@ -1368,8 +1421,8 @@ export default function HolderPortal() {
 
             {qStep?.mode === "code" && (
               <div>
-                <Field label="Transfer code" value={qKey} onChange={(v) => setQKey(formatTransferCode(v))} code placeholder="XXXX-XXXX-XXXX-XXXX" mono
-                  hint="The one-time code printed on the letter that came with your instrument. You'll set up your passkey next." />
+                <Field label="Access code" value={qKey} onChange={(v) => setQKey(formatAccessCode(v))} code placeholder="XXXX-XXXX-XXXX-XXXX" mono
+                  hint="Printed in red on the letter that came with your instrument." />
                 <Button onClick={signInWithCode}>Continue</Button>
               </div>
             )}
@@ -1397,37 +1450,9 @@ export default function HolderPortal() {
 
             <div className="mt-6">
               <Note>
-                Your transfer code is printed on the letter in the certified mailing with your
+                Your access code is printed on the letter in the certified mailing with your
                 instrument. Nothing from the registry will ever email you one or ask for it.
               </Note>
-            </div>
-          </div>
-        )}
-
-        {/* ============ device key setup ============ */}
-        {inHolder && view === "device" && open && (
-          <div>
-            <h1 style={{ fontFamily: serif, fontSize: 27, color: T.ink, lineHeight: 1.25 }}>Set up this device</h1>
-            <p style={{ color: T.inkSoft, fontSize: 15, lineHeight: 1.6, margin: "10px 0 18px", maxWidth: "62ch" }}>
-              Your phone or computer makes a key that never leaves it, unlocked with your face,
-              fingerprint or device PIN. Every action you take on {open.id} is signed with it, and the
-              registry refuses anything that isn't. Nobody else can act for you: not the issuer, not the
-              registry.
-            </p>
-            <Rows data={[
-              ["Assignment", open.id],
-              ["You'll be asked", "Twice: once to make the key, once to sign its registration"],
-              ["Then", "The transfer code from your mailing stops working. Your passkey opens this assignment from then on."],
-              ["What you can use", "This phone or computer, a password manager such as Bitwarden, or a security key such as a YubiKey or a Trezor."],
-              ["Using a security key", "If Bitwarden or your browser offers to save the passkey, choose \u201cUse another device\u201d or \u201cSecurity key\u201d instead (in Bitwarden, close its window first). Then plug in or connect the key and confirm on it with its PIN. Use that same key every time."],
-              ["Use", "The device you'll use to manage this assignment. Passkeys saved to your Apple, Google or Microsoft account, or a password manager, work on your other devices too."],
-              ["Keep it safe", "Nobody can reset or replace your passkey, not even the issuer: it is your control of this assignment. If you lose it, you lose control. Use a passkey that syncs to your account or password manager, or keep your security key somewhere safe."],
-            ]} />
-            {!passkeysAvailable() && <div className="mt-4"><Note kind="warn">This browser can't use passkeys. Open this page on an up-to-date phone or computer.</Note></div>}
-            {devErr && <p style={{ color: T.red, fontSize: 14, lineHeight: 1.55, margin: "14px 0 0" }}>{devErr}</p>}
-            <div className="mt-5 space-y-3">
-              <Button disabled={devBusy || !passkeysAvailable()} onClick={setUpDevice}>{devBusy ? "Follow your device's prompts…" : "Set up device key"}</Button>
-              <Button variant="quiet" onClick={() => { session.current = null; setView(null); setOpenId(null); }}>Not now</Button>
             </div>
           </div>
         )}
@@ -1484,12 +1509,13 @@ export default function HolderPortal() {
             <div data-tour="receipt"><ReceiptRow rec={open} knownMail={myMail && myMail.id === open.id ? myMail.instrumentMail || myMail.passkeyMail : null} onSave={(f) => recordReceipt(open, f)} /></div>
 
             <div className="mt-5 space-y-3">
-              <div data-tour="accept"><Button onClick={confirmNow}>Accept: confirm with your passkey</Button></div>
+              <div data-tour="accept"><Button onClick={confirmNow}>Accept</Button></div>
               <div data-tour="reject"><Button variant="quiet" danger onClick={() => { setRjErr(""); setView("mismatch"); }}>
                 Reject this assignment
               </Button></div>
               <Button variant="quiet" onClick={() => { setView(null); setOpenId(null); }}>Back</Button>
             </div>
+            {session.current && <HolderWallet onChange={() => reload().catch(() => {})} token={session.current.token} flash={flash} units={nftLedger ? nftLedger.model === "units" ? "units" : "nft" : null} />}
             <div className="mt-4" style={{ textAlign: "center" }}>
               <button onClick={() => setTour("on")} style={{ ...linkStyle, background: "none", border: "none", padding: 0, fontSize: 13, color: T.inkSoft, cursor: "pointer" }}>Take the tour</button>
             </div>
@@ -1521,7 +1547,7 @@ export default function HolderPortal() {
               </div>
               {rjErr && <p style={{ color: T.red, fontSize: 14, lineHeight: 1.55, marginBottom: 12 }}>{rjErr}</p>}
               <div className="space-y-3">
-                <Button danger disabled={rjReason.trim().length < REJECTION_MIN} onClick={rejectAssignment}>Reject: confirm with your passkey</Button>
+                <Button danger disabled={rjReason.trim().length < REJECTION_MIN} onClick={rejectAssignment}>Reject</Button>
                 <Button variant="quiet" onClick={() => setView("claim")}>Back to the assignment</Button>
               </div>
             </div>
@@ -1542,12 +1568,7 @@ export default function HolderPortal() {
               {pct(open.units, open.bond)} of {open.bond}
               {open.issuedUnits !== open.units ? " · issued at " + usd(open.issuedUnits) : ""}
             </div>
-            {device && (
-              <div style={{ fontSize: 13, color: T.inkSoft, marginTop: 8 }}>
-                Signed with your passkey <span style={{ color: T.ink, fontVariantNumeric: "tabular-nums" }}>{device.fingerprint}</span>
-                {(device.since || open.deviceKey?.since) ? " · set up " + (device.since || open.deviceKey?.since) : ""}
-              </div>
-            )}
+
             {session.current && (
               <div style={{ fontSize: 13, marginTop: 8 }}>
                 <button data-testid="print-extract" style={{ ...cantonLink }}
@@ -1555,6 +1576,7 @@ export default function HolderPortal() {
                   Print a certified extract of this record</button>
               </div>
             )}
+            {session.current && <HolderWallet onChange={() => reload().catch(() => {})} token={session.current.token} flash={flash} units={nftLedger ? nftLedger.model === "units" ? "units" : "nft" : null} />}
             {session.current && !session.current.lender && nftLedger && (
               nftLedger.model === "units" ? <HolderUnits rec={open} nfts={nfts} ledger={nftLedger} token={session.current.token} flash={flash} />
                 : <HolderNft rec={open} nfts={nfts} ledger={nftLedger} token={session.current.token} flash={flash} />
@@ -1589,7 +1611,7 @@ export default function HolderPortal() {
                       <>
                         Give {open.pledgeTo} this code with your pledge agreement. They open{" "}
                         <span style={{ fontFamily: mono }}>{(typeof window !== "undefined" ? window.location.origin : "") + "/assignee/" + (lenderCode.link || "")}</span>{" "}
-                        and claim the pledge with it, on their own device.
+                        and claim the pledge with it. The first time they open it, it's theirs: only they can release it.
                         <div data-testid="lender-code" style={{ fontFamily: mono, fontSize: 18, letterSpacing: 1, margin: "8px 0" }}>{lenderCode.code}</div>
                       </>
                     ) : lenderCode?.error ? <span style={{ color: T.red }}>{lenderCode.error}</span>
@@ -1599,7 +1621,7 @@ export default function HolderPortal() {
                 {!(open.lockKind === "pledge" && open.pledgeClaimed) && (
                   <div className="mt-3 space-y-3">
                     <Button variant="quiet" onClick={unlock}>
-                      {open.lockKind === "pledge" ? "Withdraw the pledge and unlock: confirm with your passkey" : "Unlock: confirm with your passkey"}
+                      {open.lockKind === "pledge" ? "Withdraw the pledge and unlock" : "Unlock"}
                     </Button>
                   </div>
                 )}
@@ -1616,8 +1638,8 @@ export default function HolderPortal() {
                 <div className="mt-3 space-y-3">
                   {open.status === "Locked"
                     ? <p style={{ fontSize: 14, color: T.inkSoft }}>It's locked; it can't be replaced until it's unlocked.</p>
-                    : <Button danger onClick={() => answerReplacement("consented")}>Agree to the replacement: confirm with your passkey</Button>}
-                  <Button variant="quiet" onClick={() => answerReplacement("declined")}>Decline: confirm with your passkey</Button>
+                    : <Button danger onClick={() => answerReplacement("consented")}>Agree to the replacement</Button>}
+                  <Button variant="quiet" onClick={() => answerReplacement("declined")}>Decline</Button>
                 </div>
               </div>
             )}
@@ -1707,7 +1729,7 @@ export default function HolderPortal() {
               <div className="px-3 py-4" style={{ border: "1px solid " + T.rule, borderRadius: 2,
                 fontSize: 14, color: T.inkSoft, lineHeight: 1.6 }}>
                 None yet. When you assign out, you mail the signed instrument and the printed packet,
-                with its transfer code, to the assignee in one certified mailing, then record its number and date here.
+                with its access code, to the assignee in one certified mailing, then record its number and date here.
               </div>
             )}
             {liveChildren.map((c) => (
@@ -1729,7 +1751,7 @@ export default function HolderPortal() {
                   <div className="mt-3">
                     {listCodes[c.id]?.code ? (
                       <div>
-                        <div style={{ fontSize: 12, color: T.inkSoft, marginBottom: 4 }}>{c.party}'s transfer code: it's printed on the mailing packet you send with your signed instrument. It works once.</div>
+                        <div style={{ fontSize: 12, color: T.inkSoft, marginBottom: 4 }}>{c.party}'s access code: it's printed on the mailing packet you send with your signed instrument. It's shown until they open their assignment with it.</div>
                         <div className="px-3 py-2 text-center" style={{ border: "2px solid " + T.ink, borderRadius: 2, fontSize: 20, letterSpacing: "0.08em",
                           color: T.ink, fontVariantNumeric: "tabular-nums", userSelect: "all" }}>{listCodes[c.id].code}</div>
                         <div className="mt-2"><Button variant="quiet" onClick={() => printFor(newAddress[c.id] ? { ...c, address: newAddress[c.id] } : c, listCodes[c.id].code, listCodes[c.id].link)}>Print mailing packet</Button></div>
@@ -1737,7 +1759,7 @@ export default function HolderPortal() {
                     ) : listCodes[c.id]?.error ? (
                       <div style={{ fontSize: 12, color: T.inkSoft, lineHeight: 1.5 }}>{listCodes[c.id].error}</div>
                     ) : (
-                      <Button variant="quiet" onClick={() => showTransferCode(c)}>Show {c.party}'s transfer code</Button>
+                      <Button variant="quiet" onClick={() => showTransferCode(c)}>Show {c.party}'s access code</Button>
                     )}
                   </div>
                 )}
@@ -1807,8 +1829,7 @@ export default function HolderPortal() {
 
             <div className="mb-4">
               <Note>
-                Your phone or computer asks you to confirm with your face, fingerprint or device PIN.
-                That signature is what authorizes the transfer: the registry refuses it without one.
+                If your wallet is connected, you approve the transfer in Xaman from it; the registry refuses it without that approval.
               </Note>
             </div>
 
@@ -1826,8 +1847,8 @@ export default function HolderPortal() {
           <div>
             <h1 style={{ fontFamily: serif, fontSize: 27, color: T.ink, lineHeight: 1.25 }}>Assignment created</h1>
             <p style={{ color: T.inkSoft, fontSize: 15, lineHeight: 1.6, margin: "10px 0 20px", maxWidth: "62ch" }}>
-              Signed with your device and recorded. It's open to the assignee now:
-              give them the transfer code below with the instrument. These are the values the register generated; carry them onto
+              Recorded. It's open to the assignee now:
+              their access code below goes on the mailing packet with the instrument. These are the values the register generated; carry them onto
               the instrument you sign.
             </p>
 
@@ -1846,9 +1867,9 @@ export default function HolderPortal() {
             ]} />
 
             <div className="mt-5">
-              <Label>{childIssued.party}'s transfer code</Label>
+              <Label>{childIssued.party}'s access code</Label>
               {!childCode ? (
-                <div style={{ fontSize: 14, color: T.inkSoft, padding: "14px 0" }}>Saving the assignment and confirming your device's signature…</div>
+                <div style={{ fontSize: 14, color: T.inkSoft, padding: "14px 0" }}>Saving the assignment…</div>
               ) : childCode.error ? (
                 <Note kind="warn">{childCode.error}</Note>
               ) : (
@@ -1862,8 +1883,8 @@ export default function HolderPortal() {
                     <strong style={{ fontWeight: 600 }}>Keep it private.</strong> Print the mailing packet: one letter with the
                     assignment's entries, its own link and this code. Send it with your signed instrument to {childIssued.party} in one certified
                     mailing, then record its delivery receipt below. {childIssued.party} opens the link on the letter, enters
-                    this code, sets up their passkey, then accepts or rejects it. It works once:
-                    their passkey replaces it. Until then you can show it again from your record.
+                    this code, and can connect their wallet to receive the units. You can show the code again from your
+                    record until they first open it.
                   </Note>
                   {(() => { const cur = reg.find((x) => x.id === childIssued.id) || childIssued;
                     return <MailingRow rec={cur} onSave={(f) => recordMailingOf(cur, f)} />; })()}
@@ -1874,7 +1895,7 @@ export default function HolderPortal() {
             <div className="mt-4">
               <Note kind="caution">
                 You can cancel this yourself and take the {usd(childIssued.units)} back only until{" "}
-                {childIssued.party} claims it with the transfer code. After that only they can accept or
+                {childIssued.party} first opens it with the access code. After that only they can accept or
                 reject it.
               </Note>
             </div>
@@ -1915,9 +1936,10 @@ export default function HolderPortal() {
                   Print a certified extract of this record</button>
               </div>
             )}
+            {open.status === "Locked" && <HolderWallet onChange={() => reload().catch(() => {})} token={session.current.token} lender flash={flash} />}
             {open.status === "Locked" && (
               <div className="mt-5 space-y-3">
-                <Button danger onClick={releasePledge}>Release the pledge: confirm with your passkey</Button>
+                <Button danger onClick={releasePledge}>Release the pledge</Button>
               </div>
             )}
           </div>
@@ -1951,8 +1973,8 @@ export default function HolderPortal() {
             )}
             <Note kind="caution">
               {lockKind === "pledge"
-                ? "You'll get a one-time code to give your lender. Once they claim the pledge with it, on their own device, only they can release it: not you, not the issuer. Until then you can withdraw it."
-                : "You can unlock it yourself at any time, with your passkey. Nobody else can, not even the issuer."}
+                ? "You'll get an access code to give your lender. Once they open the pledge with it, only they can release it: not you, not the issuer. Until then you can withdraw it."
+                : "You can unlock it yourself at any time. Nobody else can, not even the issuer."}
             </Note>
             <div className="mt-5 space-y-3">
               <Button disabled={lockKind === "pledge" && !lockLender.trim()} onClick={lock}>Lock it</Button>
@@ -1965,11 +1987,18 @@ export default function HolderPortal() {
         {tab === "verify" && <VerifyRegister reg={reg} bonds={bonds} events={events} issuerOf={issuerOf} nfts={nfts} nftLedger={nftLedger} />}
       </div>
 
+      {approving && session.current && (
+        <XamanRequest req={approving.req} token={session.current.token} title="Approve in Xaman"
+          onSigned={(uuid) => { const r = approving.resolve; setApproving(null); r(uuid); }}
+          onCancel={() => { const r = approving.reject; setApproving(null); r(new Error("Not approved in Xaman, so nothing was saved.")); }}>
+          Approve this change ({approving.what}) from your connected wallet. It isn't saved until you do.
+        </XamanRequest>
+      )}
       {signing && (
         <div className="fixed left-0 right-0 flex justify-center px-4" style={{ top: 18, zIndex: 61 }}>
           <div className="px-4 py-3" style={{ background: T.white, color: T.ink, border: "1px solid " + T.ink, borderRadius: 2,
             fontSize: 14, maxWidth: 520, fontFamily: sans, lineHeight: 1.5 }}>
-            Confirm on your device to sign this change. It isn't saved until you do.
+            Confirm with your passkey to sign this change. It isn't saved until you do.
           </div>
         </div>
       )}

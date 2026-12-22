@@ -14,7 +14,7 @@ The apps share one register in Postgres through a small API server (`server/`). 
 
 | Service | `APP` | Who uses it |
 |---|---|---|
-| Assignee portal | `holder` | Public, at registry.omni-stance.com. `/` is the front page ([`apps/holder/public/home.html`](apps/holder/public/home.html)); the portal is at `/assignee` (`/assignee?id=<ID>` opens one assignment; the old `/holder` redirects). Assignees open an assignment with its one-time transfer code, set up a passkey, then sign in and act with it. Anyone can verify an assignment. Shows approved issuers only. |
+| Assignee portal | `holder` | Public, at registry.omni-stance.com. `/` is the front page ([`apps/holder/public/home.html`](apps/holder/public/home.html)); the portal is at `/assignee` (`/assignee?id=<ID>` opens one assignment; the old `/holder` redirects). Assignees open an assignment with the access code printed on their letter, every time; once they connect a wallet with Xaman, their units go there and each act is approved in Xaman from that wallet. Anyone can verify an assignment. Shows approved issuers only. |
 | Issuer console | `issuer` | Issuer accounts (email and password). Each issuer sees and changes only its own bonds. |
 | Platform console | `platform` | Platform staff only. Reviews issuers and bonds; directory of every bond's totals. Never shows holder names or contact details. |
 
@@ -72,7 +72,7 @@ Off unless `TOKEN_MODEL=units` (set on every service). It replaces the per-recor
 - **One token per bond on each ledger, one unit per dollar:** an XRP Ledger MPT (whole units, lockable, clawback), a Stellar asset (`BU` + 10 characters, from the clawback-enabled issuing account; `display_decimals=0` in stellar.toml) and a Hedera HTS fungible token (0 decimals; the registry's operator account is the treasury and holds the supply, wipe, freeze and admin keys). Creating each anchors the bond's fingerprints (XRPL memo, Stellar memo hash, Hedera token memo).
 - **Each record in effect holds its whole dollars** on the ledger chosen for it (cents stay on the register). They sit in the registry's vault until the holder's wallet is on record and has added the token (XRPL: opt in; Stellar: trustline; Hedera: associate, or automatic associations), then go to that wallet, with the record's fingerprints anchored in the transaction. Locked, pledged or redeeming records' units wait in the vault.
 - **Holders send units from their wallet to anyone who has added the token**; no approval. The registry follows each wallet it knows holds units: every transfer becomes a new record (origin `LedgerTransfer`, party "Wallet …", with its own sealed access code for the issuer to give the new holder), taken from the sender's records oldest first. Units sent back to the issuing account or the vault return to the bond's unassigned amount. Each bond still adds up to its total.
-- **Recovery:** a holder signed in with their passkey names a new wallet; the registry claws the units back from the old one and issues them to the new. A wallet can only be named once the record has a passkey. A move to another ledger is a request the issuer approves.
+- **Wallets:** the holder connects their wallet with a Xaman sign-in, which proves it's theirs. To use a new wallet, the current one approves the change in Xaman; the registry then claws the units back from the old wallet and issues them to the new. The access code alone can't name or change a wallet. A move to another ledger is a request the issuer approves.
 - **The register follows only plain transfers** (payments; Stellar path payments that deliver the same asset). Units sold on Stellar's exchange or put in a claimable balance aren't followed: the console flags any wallet whose balance differs from the register.
 - The registry's own transactions are journaled before they're sent (`token_ops`), so a restart never sends one twice. Tested by `e2e/units-e2e.mjs` against the real XRPL and Stellar testnets.
 - **Hedera:** `HEDERA_NFTS=testnet`, with `HEDERA_OPERATOR_ID` and `HEDERA_OPERATOR_KEY` on the issuer service (registrar); the vault account is made from the operator on first use.
@@ -105,14 +105,15 @@ Environment variables: `DATABASE_URL` (required), `APP` (`holder` or `issuer`), 
 
 ## Assignee signatures
 
-Every act an assignee takes on their own assignment (accept, reject, lock, assign out, and recording a mailing, delivery receipt or assign-out UCC-3) is signed with their passkey. The server builds the challenge from the act itself, the signer and a count that only goes up, checks the signature before saving, and keeps it in `holder_signatures`, so each act can be checked again later against the record's public key. Nobody can reset or replace an assignee's passkey.
+Every act an assignee takes on their own assignment (accept, reject, lock, assign out, and recording a mailing, delivery receipt or assign-out UCC-3) is kept in `holder_signatures` over a challenge the server builds from the act itself, the signer and a count that only goes up. Until a wallet is connected, the access code's session makes the act. Once one is, the act needs a Xaman sign-in from that wallet whose identifier is tied to exactly these acts; each approval counts once. Records secured with a passkey before access codes became reusable still sign with it.
 
 ## Tests
 
 With Postgres on 127.0.0.1:54329 (trust auth) and the apps built:
 
 ```
-node e2e/holder-keys-e2e.mjs       # passkey rules, signed acts, re-verifies every kept signature
-node e2e/holder-browser-e2e.mjs    # the assignee portal in a browser, with a virtual passkey
-node e2e/no-approvals-e2e.mjs      # nothing waits on the issuer; a locked transfer code opens again by itself
+node e2e/holder-access-e2e.mjs     # access-code sessions, kept acts, re-checks every kept act
+node e2e/holder-wallet-e2e.mjs     # connecting a wallet with Xaman; acts approved from it; replacing it
+node e2e/holder-browser-e2e.mjs    # the assignee portal in a browser
+node e2e/no-approvals-e2e.mjs      # nothing waits on the issuer; a locked access code opens again by itself
 ```

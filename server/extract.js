@@ -33,6 +33,8 @@ const NEVER = ["accessCode", "passkey", "tx", "chain", "holder", "lender", "requ
 function recheck(sig, key) {
   const out = { challengeMatches: false, signatureValid: false, origin: null };
   try { out.challengeMatches = holderKeys.challengeFor({ signerId: sig.signer, nonce: sig.nonce, fn: sig.fn, args: sig.args }) === sig.challenge; } catch { /* not a holder act */ }
+  // Approved with the access code's session, or in Xaman from the assignee's connected wallet: nothing to re-verify offline.
+  if (sig.assertion?.kind) { out.by = sig.assertion.kind; out.account = sig.assertion.account || null; return out; }
   try {
     const cd = JSON.parse(Buffer.from(sig.assertion.clientDataJSON, "base64url").toString("utf8"));
     out.origin = cd.origin;
@@ -84,7 +86,7 @@ export async function build(pool, id, { nfts } = {}) {
   for (const s of sigRows) {
     const key = await keyOf(s.signer);
     signatures.push({ seq: Number(s.seq), onRecord: s.assignment, signedAt: s.created_at.toISOString(), signer: s.signer, act: s.fn, details: s.args, counter: s.nonce,
-      challenge: s.challenge, publicKey: key ? { curve: "P-256", x: key.x, y: key.y, fingerprint: holderKeys.fingerprint(key.x) } : null,
+      challenge: s.challenge, publicKey: key?.x ? { curve: "P-256", x: key.x, y: key.y, fingerprint: holderKeys.fingerprint(key.x) } : null,
       response: s.assertion, check: recheck(s, key) });
   }
 
@@ -190,7 +192,9 @@ export function render(ex, { verifyAt } = {}) {
     mailing: "Certified mail receipt (SHA-256)", receipt: "Delivery receipt copy (SHA-256)" };
   const memoRows = (n) => (n?.ledger === "stellar" && n.anchor ? [["Fingerprints JSON (as anchored)", JSON.stringify(n.anchor), true], ["Its SHA-256 (the mint's memo)", n.anchorHash, true]] : []);
   const anchored = (n) => (n?.anchor ? Object.entries(ANCHOR).filter(([k]) => n.anchor[k]).map(([k, label]) => ["On the ledger: " + label, n.anchor[k], true]) : []);
-  const sigOk = ex.signatures.filter((s) => s.check.challengeMatches && s.check.signatureValid).length;
+  const sigOk = ex.signatures.filter((s) => s.check.challengeMatches && (s.check.signatureValid || s.check.by)).length;
+  const howOf = (s) => s.check.by === "xaman" ? "Approved in Xaman by " + (s.check.account || "the connected wallet")
+    : s.check.by === "access-code" ? "Access code" : s.publicKey?.fingerprint ? "Passkey " + s.publicKey.fingerprint : "—";
   const entryPairs = [
     ["Record", r.id, true], ["Bond", r.bond, true], ["Status", r.status], ["Amount held", usd(r.units)],
     r.issuedUnits !== undefined && Number(r.issuedUnits) !== Number(r.units) && ["Amount when issued", usd(r.issuedUnits)],
@@ -284,11 +288,11 @@ ${rows(docPairs)}
 ${ex.events.map((e) => `<tr><td>${e.seq}</td><td>${esc(utc(e.recordedAt))}</td><td>${esc(words(e.event))}</td><td>${esc(ROLE[e.by] || e.by)}</td><td class="mono">${esc(e.ref)}</td></tr>`).join("") || '<tr><td colspan="5">No events.</td></tr>'}
 </table>
 
-<h2>5. Acts signed with the assignee's own key</h2>
-<p>${ex.signatures.length ? `${ex.signatures.length} signed act${ex.signatures.length === 1 ? "" : "s"}; ${sigOk} re-checked as valid when this extract was made.
-Each was signed on the signer's own device with a passkey (fingerprint, face or PIN), over a challenge built from the act itself, and can be checked again from Appendix A.` : "No acts on this record were signed with an assignee's key."}</p>
-${ex.signatures.length ? `<table class="list"><thead><tr><th>#</th><th>Signed (database time)</th><th>Act</th><th>On record</th><th>Signer</th><th>Key</th><th>Check</th></tr></thead>
-${ex.signatures.map((s, i) => `<tr><td>A${i + 1}</td><td>${esc(utc(s.signedAt))}</td><td>${esc(ACT[s.act] || s.act)}</td><td class="mono">${esc(s.onRecord)}</td><td class="mono">${esc(s.signer)}</td><td class="mono">${esc(s.publicKey?.fingerprint || "—")}</td><td>${s.check.challengeMatches && s.check.signatureValid ? "Valid" : "Not verified"}</td></tr>`).join("")}
+<h2>5. Acts by the assignee</h2>
+<p>${ex.signatures.length ? `${ex.signatures.length} act${ex.signatures.length === 1 ? "" : "s"}; ${sigOk} re-checked when this extract was made (each challenge is rebuilt from the act itself).
+Each was made with the access code on the assignee's letter, or, once they connected a wallet, approved in Xaman from that wallet. Appendix A gives each in full.` : "No acts on this record were made by an assignee."}</p>
+${ex.signatures.length ? `<table class="list"><thead><tr><th>#</th><th>Signed (database time)</th><th>Act</th><th>On record</th><th>Signer</th><th>Approved with</th><th>Check</th></tr></thead>
+${ex.signatures.map((s, i) => `<tr><td>A${i + 1}</td><td>${esc(utc(s.signedAt))}</td><td>${esc(ACT[s.act] || s.act)}</td><td class="mono">${esc(s.onRecord)}</td><td class="mono">${esc(s.signer)}</td><td class="mono">${esc(howOf(s))}</td><td>${s.check.challengeMatches && (s.check.signatureValid || s.check.by) ? "Valid" : "Not verified"}</td></tr>`).join("")}
 </table>` : ""}
 
 <h2>6. The record on public ledgers</h2>
@@ -332,13 +336,15 @@ checked against the public key in Appendix A. clientDataJSON names the site it w
 <div class="line">Executed at (city, state)</div><div class="line">Email or telephone</div>
 </div></div>
 
-${ex.signatures.length ? `<section class="appendix"><h2>Appendix A. Signed acts, in full</h2>
-<p>Everything needed to check each signature again without the register: the act, the challenge, the signer's public key and the device's response (base64url).</p>
+${ex.signatures.length ? `<section class="appendix"><h2>Appendix A. The assignee's acts, in full</h2>
+<p>Each act, the challenge built from it, and how it was approved: the access code, a Xaman approval from the connected wallet, or (for records secured before access codes were reusable) a passkey's signature with its public key.</p>
 ${ex.signatures.map((s, i) => `<div class="raw"><p><strong>A${i + 1}. ${esc(ACT[s.act] || s.act)}</strong> — ${esc(utc(s.signedAt))}, on record ${esc(s.onRecord)}, signer ${esc(s.signer)}, counter ${esc(s.counter)}${s.check.origin ? ", made on " + esc(s.check.origin) : ""}</p>
 ${rows([["Act details", JSON.stringify(s.details), true], ["Challenge", s.challenge, true],
   s.publicKey && ["Public key x", s.publicKey.x, true], s.publicKey && ["Public key y", s.publicKey.y, true],
-  ["authenticatorData", s.response.authenticatorData, true], ["clientDataJSON", s.response.clientDataJSON, true], ["signature", s.response.signature, true],
-  ["Re-checked when this extract was made", (s.check.challengeMatches ? "challenge matches the act" : "challenge does NOT match the act") + "; " + (s.check.signatureValid ? "signature valid for this key" : "signature NOT verified")]])}</div>`).join("")}
+  ...(s.check.by ? [["Approved with", howOf(s), true], s.check.by === "xaman" && ["Xaman request", s.response.uuid, true]]
+    : [["authenticatorData", s.response.authenticatorData, true], ["clientDataJSON", s.response.clientDataJSON, true], ["signature", s.response.signature, true]]),
+  ["Re-checked when this extract was made", (s.check.challengeMatches ? "challenge matches the act" : "challenge does NOT match the act")
+    + (s.check.by ? "" : "; " + (s.check.signatureValid ? "signature valid for this key" : "signature NOT verified"))]])}</div>`).join("")}
 </section>` : ""}
 </main></body></html>`;
 }

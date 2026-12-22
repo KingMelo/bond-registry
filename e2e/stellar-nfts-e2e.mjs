@@ -10,7 +10,6 @@
 import crypto from "node:crypto";
 import { spawn, execSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { newDevice, signs, created } from "./fake-device.mjs";
 const require = createRequire(new URL("../package.json", import.meta.url));
 const S = require("@stellar/stellar-sdk");
 const { Keypair, Horizon, TransactionBuilder, Operation, Asset, Networks } = S;
@@ -160,11 +159,7 @@ ok(meta.name?.startsWith("Assignment " + R), "the token's metadata is served for
 // 7. The assignee asks to move it back to the XRP Ledger: nothing moves until the issuer approves.
 const hcall = async (path, body) => { const r = await fetch(H + path, { method: "POST", headers: { "Content-Type": "application/json", Origin: H }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(path + " " + r.status + " " + (j.error || "")), { status: r.status }); return j; };
-const phone = newDevice();
 const si = await hcall("/api/holder/signin", { id: R, passkey: "7KQM-R4XW-9TPH-C2NV" });
-const cr = created(phone, si.enroll);
-const kp = await hcall("/api/holder/key/prepare", { token: si.token, ...cr });
-await hcall("/api/holder/key", { token: si.token, ...cr, assertion: signs(phone, kp.challenge) });
 const tok = si.token;
 const stellarCode = n.code;
 let rq = await hcall("/api/holder/nft/wallet", { token: tok, ledger: "xrpl" });

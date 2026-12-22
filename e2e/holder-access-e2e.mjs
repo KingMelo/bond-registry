@@ -1,9 +1,8 @@
-// End-to-end: holders act only with their own passkey.
-// The servers run against a local Postgres; this script plays the holder's phone, making P-256
-// passkeys and WebAuthn responses exactly as a browser would. Every signed act is kept, and the
-// suite checks each kept signature again at the end.
+// End-to-end: assignees act with the access code printed on their letter (a connected wallet's
+// Xaman approvals are covered in holder-wallet-e2e.mjs). Every act is kept, each over a challenge
+// built from the act itself, and the suite checks them again at the end.
 //
-// Needs Postgres on 127.0.0.1:54329. Run from the repo root: node e2e/holder-keys-e2e.mjs
+// Needs Postgres on 127.0.0.1:54329. Run from the repo root: node e2e/holder-access-e2e.mjs
 import { spawn, execSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -69,15 +68,10 @@ async function sigs(where, id) {
   return r;
 }
 
-/** Signs in with the mailed code; registers the device if the record has none yet. */
-async function signIn(id, code, dev) {
+/** Signs in with the access code on the letter. */
+async function signIn(id, code) {
   const r = await call(H, "POST", "/api/holder/signin", { id, passkey: code });
   if (!r.ok) throw new Error("sign-in failed: " + r.code);
-  if (r.enroll && dev) {
-    const c = created(dev, r.enroll);
-    const p = await call(H, "POST", "/api/holder/key/prepare", { token: r.token, ...c });
-    r.since = (await call(H, "POST", "/api/holder/key", { token: r.token, ...c, assertion: signs(dev, p.challenge) })).since;
-  }
   return r;
 }
 /** A holder save: ask what to sign, sign it on the device, then save. */
@@ -110,42 +104,34 @@ async function issue(id, units, code) {
 const CODE1 = "7KQM-R4XW-9TPH-C2NV";
 await issue("PENS-0001-BD-A00001", 1_000_000, CODE1);
 
-// 2. Nobody acts for the holder without signing in, and signing in alone isn't enough.
+// 2. Nobody acts for the holder without signing in with the access code.
 let a1 = await hrec("PENS-0001-BD-A00001");
 let e = await tryCall(H, "POST", "/api/commit", { reg: [{ ...a1, status: "Accepted" }], events: [] });
 ok(e?.status === 401, "a save with no session is refused (" + e?.status + ")");
+e = await tryCall(H, "POST", "/api/commit", { token: "forged.token", reg: [{ ...a1, status: "Accepted" }], events: [] });
+ok(e?.status === 401, "nor with a made-up session (" + e?.status + ")");
 const phone = newDevice();
+ok(!a1.opened, "before it's opened, the register says so");
 const s1 = await call(H, "POST", "/api/holder/signin", { id: a1.id, passkey: CODE1 });
-ok(s1.ok && s1.token && s1.enroll && !s1.device, "the mailed code opens a session and asks the device for a key");
-e = await tryCall(H, "POST", "/api/commit", { token: s1.token, reg: [{ ...a1, status: "Accepted" }], events: [] });
-ok(e?.status === 409, "before the device is set up, no holder action is accepted (" + e?.status + ")");
-// A key that wasn't made on this site is refused.
+ok(s1.ok && s1.token && !s1.enroll, "the access code opens a session, with no device to set up");
+ok((await hrec(a1.id)).opened === true && (await st()).events.some((x) => x.id === a1.id && x.ev === "AccessCodeUsed"), "the register notes that it was opened, in its history too");
+e = await tryCall(I, "POST", "/api/issuer/access-code/reveal", { issuer: issuerId, id: a1.id });
+ok(e?.status === 404, "once opened, the code is no longer shown to the issuer (" + e?.status + ")");
+ok((await call(H, "POST", "/api/holder/signin", { id: a1.id, passkey: CODE1 })).ok, "and it keeps opening the assignment: it's the assignee's to keep");
+ok((await call(H, "POST", "/api/holder/start", { id: a1.id })).mode === "code", "Holder access keeps asking for the code");
+e = await tryCall(H, "POST", "/api/holder/key/prepare", { token: s1.token });
+ok(e?.status === 404, "there's no device-key setup any more (" + e?.status + ")");
 {
-  const c = created(phone, s1.enroll);
-  const bad = { ...c, clientDataJSON: b64u(JSON.stringify({ type: "webauthn.create", challenge: s1.enroll.challenge, origin: "https://evil.test" })) };
-  e = await tryCall(H, "POST", "/api/holder/key/prepare", { token: s1.token, ...bad });
-  ok(e?.status === 422, "a passkey made for another site is refused (" + e?.status + ")");
-  const p = await call(H, "POST", "/api/holder/key/prepare", { token: s1.token, ...c });
-  e = await tryCall(H, "POST", "/api/holder/key", { token: s1.token, ...c, assertion: signs(newDevice(), p.challenge) });
-  ok(e?.status === 422, "registering a key needs that key's own signature (" + e?.status + ")");
-  await call(H, "POST", "/api/holder/key", { token: s1.token, ...c, assertion: signs(phone, p.challenge) });
+  const bad = await call(H, "POST", "/api/holder/signin", { id: a1.id, passkey: "AAAA-AAAA-AAAA-AAAA" });
+  ok(!bad.ok && bad.code === "mismatch", "a wrong code doesn't open it (" + bad.code + ", " + bad.left + " tries left)");
 }
+
+// 3. The assignee's acts go through on the access code's session (no wallet connected yet).
 a1 = await hrec(a1.id);
-ok(!!a1.deviceKey?.fingerprint, "the record shows its device key " + a1.deviceKey?.fingerprint);
-e = await tryCall(H, "POST", "/api/holder/key/prepare", { token: s1.token, ...created(newDevice(), s1.enroll) });
-ok(e?.status === 409, "a second device can't quietly replace the key (" + e?.status + ")");
-
-// 3. Signed actions: a forged or missing signature is refused; the holder's own goes through.
-e = await tryCall(H, "POST", "/api/commit", { token: s1.token, reg: [{ ...a1, status: "Accepted" }], events: [] });
-ok(e?.status === 400, "an action without the device's signature is refused (" + e?.status + ")");
-e = await hsave(s1.token, phone, { reg: [{ ...a1, status: "Accepted" }] }, { signWith: newDevice() }).then(() => null, (x) => x);
-ok(e?.status === 422, "a signature from another device is refused (" + e?.status + ")");
-e = await hsave(s1.token, phone, { reg: [{ ...a1, status: "Accepted" }] }, { flags: 0x01 }).then(() => null, (x) => x);
-ok(e?.status === 422, "a signature without the fingerprint/face/PIN check is refused (" + e?.status + ")");
 await hsave(s1.token, phone, { reg: [{ ...a1, status: "Accepted", accepted: "now", effective: "holder" }], events: [ev(a1.bond, a1.id, "Acknowledged")] });
-ok((await hrec(a1.id)).status === "Accepted", "the holder's signed acknowledgement is saved");
+ok((await hrec(a1.id)).status === "Accepted", "the assignee's acceptance is saved");
 
-// 4. Assign out $10.40 (signed by the assignor). It's open to the assignee at once.
+// 4. Assign out $10.40 (by the assignor). It's open to the assignee at once.
 a1 = await hrec(a1.id);
 const child = { id: "PENS-0001-BD-A00001-1", bond: "PENS-0001-BD", parent: a1.id, origin: "AssignOut", assignor: "Company A", party: "Company D",
   contact: "M", position: "", address: "addr", units: 1040, issuedUnits: 1040, status: "Issued", created: "Nov 9, 2026",
@@ -156,14 +142,14 @@ e = await hsave(s1.token, phone, { reg: [{ ...a1, units: a1.units - 1040 }, { ..
 ok(e?.status === 400, "nor a second dash: everything under A00001 is A00001-<n> (" + e?.status + ")");
 await hsave(s1.token, phone, { reg: [{ ...a1, units: a1.units - 1040 }, child], events: [ev(a1.bond, child.id, "AssignedOut")] });
 ok(child.id === "PENS-0001-BD-A00001-1", "an assign-out from A00001 is numbered A00001-1");
-ok((await rec(child.id)).accessCode === "unused", "the assign-out made the assignee's transfer code");
+ok((await rec(child.id)).accessCode === "unused", "the assign-out made the assignee's access code");
 ok(!JSON.stringify(await call(H, "GET", "/api/state")).includes("accessCode"), "the public record list never carries it");
 const CODE2 = (await call(H, "POST", "/api/holder/assignee-code", { token: s1.token, id: child.id })).code;
-ok(/^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$/.test(CODE2), "the assignor gets the new assignee's transfer code: " + CODE2.slice(0, 4) + "-…");
+ok(/^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$/.test(CODE2), "the assignor gets the new assignee's access code: " + CODE2.slice(0, 4) + "-…");
 const again = (await call(H, "POST", "/api/holder/assignee-code", { token: s1.token, id: child.id })).code;
 const byIssuer = (await call(I, "POST", "/api/issuer/access-code/reveal", { issuer: issuerId, id: child.id })).code;
 const byIssuer2 = (await call(I, "POST", "/api/issuer/access-code/reveal", { issuer: issuerId, id: child.id })).code;
-ok(again === CODE2 && byIssuer === CODE2 && byIssuer2 === CODE2, "the issuer (and assignor) can review it as many times as needed until it's used");
+ok(again === CODE2 && byIssuer === CODE2 && byIssuer2 === CODE2, "the issuer (and assignor) can review it as many times as needed until it's opened");
 e = await tryCall(H, "POST", "/api/commit", { reg: [{ ...(await hrec(child.id)), status: "CredentialRequested" }], events: [] });
 ok([401, 403].includes(e?.status), "there's no unsigned 'request access' path any more (" + e?.status + ")");
 let c2 = await hrec(child.id);
@@ -173,16 +159,14 @@ const LONG = "The amount on the instrument I received does not match the registe
   "I have not signed anything with the assignor about it and I would like the issuer to look into how this assignment was created. " +
   "Please return the amount to the assignor's record.";
 const phone2 = newDevice();
-const s2 = await signIn(child.id, CODE2, phone2);
+const s2 = await signIn(child.id, CODE2);
 {
-  const old = await call(H, "POST", "/api/holder/signin", { id: child.id, passkey: CODE2 }).catch((x) => ({ ok: false, code: x.status }));
-  ok(!old.ok, "the transfer code the assignor knew no longer opens the record (" + old.code + ")");
-  const st = await call(H, "POST", "/api/holder/start", { id: child.id });
-  ok(st.mode === "passkey" && !!st.since, "Holder access now asks for the passkey, set up " + st.since);
-  const bad = await holderPasskeySignIn(call, H, child.id, phone2, { signWith: newDevice() }).then(() => null, (x) => x);
-  ok(bad?.status === 422, "another device can't sign in (" + bad?.status + ")");
-  const mine = await holderPasskeySignIn(call, H, child.id, phone2);
-  ok(mine.ok && !!mine.token && mine.device?.since === st.since, "the new holder's own passkey does");
+  ok((await call(H, "POST", "/api/holder/signin", { id: child.id, passkey: CODE2 })).ok, "the new assignee's code keeps opening their assignment");
+  const gone = await tryCall(H, "POST", "/api/holder/assignee-code", { token: s1.token, id: child.id });
+  ok(gone?.status === 409, "once they've opened it, the assignor can't see their code any more (" + gone?.status + ")");
+  const cur = await hrec(child.id), par = await hrec(a1.id);
+  const cancel = await hsave(s1.token, phone, { reg: [{ ...cur, status: "Cancelled" }, { ...par, units: par.units + 1040 }] }).then(() => null, (x) => x);
+  ok(cancel?.status === 409, "and can't cancel it: only the assignee answers it now (" + cancel?.status + ")");
 }
 a1 = await hrec(a1.id); c2 = await hrec(child.id);
 e = await tryCall(H, "POST", "/api/commit", { token: s2.token, reg: [{ ...a1, party: "Company D" }], events: [] });
@@ -199,7 +183,7 @@ await hsave(s2.token, phone2, { reg: [{ ...c2, status: "Rejected", rejectionReas
   events: [ev(c2.bond, c2.id, "AssignmentRejected", "see reason")] });
 ok((await hrec(a1.id)).units === 1_000_000, "the rejected $10.40 is back on A00001");
 e = await tryCall(I, "POST", "/api/issuer/access-code/reveal", { issuer: issuerId, id: child.id });
-ok(e?.status === 404, "once used, the transfer code is gone for the issuer too (" + e?.status + ")");
+ok(e?.status === 404, "once opened, the code isn't shown to the issuer either (" + e?.status + ")");
 
 // 5b. The UCC-3 for an assignment the issuer made is the issuer's: the holder can't record it.
 {
@@ -227,7 +211,7 @@ await hsave(s1.token, phone, { reg: [{ ...a1, status: "Locked", lockKind: "sale"
 e = await tryCall(I, "POST", "/api/commit", { issuer: issuerId, base: (await st()).version, bonds: [], events: [], reg: [unlocked(await rec(a1.id))] });
 ok(e?.status === 403, "the issuer can't unlock it (" + e?.status + ")");
 await hsave(s1.token, phone, { reg: [unlocked(await hrec(a1.id))], events: [ev(a1.bond, a1.id, "Unlocked")] });
-ok((await hrec(a1.id)).status === "Accepted", "the assignee unlocks it with their own passkey");
+ok((await hrec(a1.id)).status === "Accepted", "the assignee unlocks it themselves");
 a1 = await hrec(a1.id);
 e = await hsave(s1.token, phone, { reg: [{ ...a1, status: "Locked", lockKind: "pledge", lockReason: "Pledged", lockedOn: "now" }] }).then(() => null, (x) => x);
 ok(e?.status === 400, "a pledge has to name its lender (" + e?.status + ")");
@@ -241,7 +225,7 @@ ok(e?.status === 403, "or see it (" + e?.status + ")");
 e = await tryCall(H, "POST", "/api/holder/assignee-code", { token: s2.token, id: LID });
 ok(!!e, "nor can another assignee (" + e?.status + ")");
 const lenderCode = (await call(H, "POST", "/api/holder/assignee-code", { token: s1.token, id: LID })).code;
-ok(/^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$/.test(lenderCode), "the assignee gets their lender's one-time code to give them (" + lenderCode.slice(0, 4) + "…)");
+ok(/^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$/.test(lenderCode), "the assignee gets their lender's access code to give them (" + lenderCode.slice(0, 4) + "…)");
 // Before the lender claims it, the assignee can withdraw the pledge; the lender's code then stops working.
 await hsave(s1.token, phone, { reg: [unlocked(await hrec(a1.id))] });
 e = await tryCall(H, "POST", "/api/holder/signin", { id: LID, passkey: lenderCode }).then((r) => r);
@@ -257,8 +241,8 @@ ok(/^[a-z2-9]{20}$/.test(bankLink || "") && !bankLink.includes(a1.id.toLowerCase
   ok(r2.mode === "none", "a made-up link opens nothing");
 }
 const bank = newDevice();
-const sb = await signIn(LID, bankCode, bank);
-ok(sb.ok && !!sb.since, "the lender claims the pledge with it and sets up their own passkey");
+const sb = await signIn(LID, bankCode);
+ok(sb.ok && !!sb.token, "the lender opens the pledge with it, which claims it");
 ok((await hrec(a1.id)).pledgeClaimed === true, "the register shows the pledge as claimed");
 e = await tryCall(H, "POST", "/api/holder/assignee-code", { token: s1.token, id: LID });
 ok(e?.status === 409, "and the code is gone (" + e?.status + ")");
@@ -269,14 +253,13 @@ ok(e?.status === 403, "nor can the issuer (" + e?.status + ")");
 e = await hsave(sb.token, bank, { reg: [{ ...(await hrec(a1.id)), status: "Superseded" }] }).then(() => null, (x) => x);
 ok(e?.status === 403, "the lender can do nothing but release it (" + e?.status + ")");
 await hsave(sb.token, bank, { reg: [unlocked(await hrec(a1.id))], events: [ev(a1.bond, a1.id, "PledgeReleased")] });
-ok((await hrec(a1.id)).status === "Accepted" && !(await hrec(a1.id)).pledgeClaimed, "the lender releases it with their own passkey: back in effect");
+ok((await hrec(a1.id)).status === "Accepted" && !(await hrec(a1.id)).pledgeClaimed, "the lender releases it: back in effect");
 ok((await call(H, "POST", "/api/holder/start", { id: LID })).mode === "none", "and the lender's sign-in is done");
 {
   const db = new pg.Client({ connectionString: DB }); await db.connect();
-  const rows = (await db.query("select s.*, a.data->'lender' as key from holder_signatures s join assignments a on a.id = s.assignment where s.signer = $1 order by s.seq", [LID])).rows; await db.end();
-  const good = rows.filter((r) => { try { holderKeys.checkAssertion({ assertion: r.assertion, challenge: r.challenge, x: r.key.x, y: r.key.y, rpId: RP_ID, origins: ["https://holder.test"] }); return true; } catch { return false; } });
-  ok(rows.map((r) => r.fn).join(",") === "claimPledge,releasePledge" && good.length === rows.length,
-    "the lender's passkey signed the claim and the release, and both verify (" + rows.map((r) => r.fn).join(", ") + ")");
+  const rows = (await db.query("select * from holder_signatures where signer = $1 order by seq", [LID])).rows; await db.end();
+  ok(rows.map((r) => r.fn).join(",") === "releasePledge" && rows[0].assertion.kind === "access-code",
+    "the release is kept as the lender's act, made with their access code (" + rows.map((r) => r.fn).join(", ") + ")");
 }
 a1 = await hrec(a1.id);
 e = await hsave(s1.token, phone, { reg: [{ ...a1, status: "PendingRedemption" }], events: [ev(a1.bond, a1.id, "RedemptionRequested")] }).then(() => null, (x) => x);
@@ -293,7 +276,7 @@ ok(e?.status === 403, "a holder can't request redemption through the registry ("
 {
   const A2 = "PENS-0001-BD-A00008", A3 = "PENS-0001-BD-A00009", CODE2 = "MNPQ-RSTV-WXYZ-2345";
   await issue(A2, 5_000, CODE2);
-  const dev2 = newDevice(), s4 = await signIn(A2, CODE2, dev2);
+  const dev2 = newDevice(), s4 = await signIn(A2, CODE2);
   await hsave(s4.token, dev2, { reg: [{ ...(await hrec(A2)), status: "Accepted", accepted: "now" }] });
   e = await tryCall(I, "POST", "/api/commit", { issuer: issuerId, base: (await st()).version, bonds: [], events: [], reg: [{ ...(await rec(A2)), status: "Superseded" }] });
   ok(e?.status === 403, "the issuer can't replace an assignment in effect on its own (" + e?.status + ")");
@@ -316,21 +299,15 @@ ok(e?.status === 403, "a holder can't request redemption through the registry ("
     "proposed again, the assignee consents: " + A2 + " is replaced by " + A3 + " for the same $50.00, with the proposed paper");
   ok(b1.unassigned === b0.unassigned, "and the bond still adds up");
   const fns = (await sigs("signer", A2)).map((r) => r.fn);
-  ok(fns.includes("declineReplacement") && fns.includes("consentReplacement"), "both answers were signed with the assignee's passkey (" + fns.join(", ") + ")");
+  ok(fns.includes("declineReplacement") && fns.includes("consentReplacement"), "both answers are kept as the assignee's acts (" + fns.join(", ") + ")");
 }
 
-// 7. A passkey can't be reset: the issuer has no way to clear it, so control stays with the assignee.
+// 7. Another assignment, opened and accepted with its access code.
 const CODE3 = "QRST-UVWX-YZ23-4567";
 await issue("PENS-0001-BD-A00003", 500_000, CODE3);
 const fresh = newDevice();
-const s3b = await signIn("PENS-0001-BD-A00003", CODE3, fresh);
-ok(!!(await hrec("PENS-0001-BD-A00003")).deviceKey?.fingerprint, "A00003 has its device key");
-e = await tryCall(I, "POST", "/api/issuer/holder-key/clear", { issuer: issuerId, id: "PENS-0001-BD-A00003", reason: "Photo ID checked" });
-ok(e?.status === 404 || e?.status === 405, "the issuer can't reset an assignee's passkey: there's no such action (" + e?.status + ")");
-{
-  const again = await call(H, "POST", "/api/holder/signin", { id: "PENS-0001-BD-A00003", passkey: CODE3 }).catch((x) => ({ ok: false, code: x.status }));
-  ok(!again.ok && !again.token, "the used transfer code doesn't open it again (" + again.code + ")");
-}
+const s3b = await signIn("PENS-0001-BD-A00003", CODE3);
+ok((await hrec("PENS-0001-BD-A00003")).opened && !(await hrec("PENS-0001-BD-A00003")).deviceKey, "A00003 is opened, with no device key");
 let a3 = await hrec("PENS-0001-BD-A00003");
 await hsave(s3b.token, fresh, { reg: [{ ...a3, status: "Accepted", accepted: "now", effective: "holder" }], events: [ev(a3.bond, a3.id, "Acknowledged")] });
 
@@ -368,13 +345,13 @@ ok((await st()).events.filter((e) => e.id === "PENS-0001-BD-A00004" && e.ev === 
     contact: "N", position: "", address: "addr", units: 2500, issuedUnits: 2500, status: "Issued", created: "Nov 10, 2026",
     accepted: null, docHash: H32(), filingRef: null, deliveryRef: null };
   await hsave(s3b.token, fresh, { reg: [{ ...a3, units: a3.units - 2500 }, g], events: [ev(a3.bond, g.id, "AssignedOut")] });
-  ok((await rec(g.id)).accessCode === "unused", "the next assignee's transfer code is made the same way");
+  ok((await rec(g.id)).accessCode === "unused", "the next assignee's access code is made the same way");
   const other = await tryCall(H, "POST", "/api/holder/assignee-code", { token: s1.token, id: g.id });
   ok(other?.status === 403, "another holder can't see it (" + other?.status + ")");
   const gc = (await call(H, "POST", "/api/holder/assignee-code", { token: s3b.token, id: g.id })).code;
   ok(gc && gc !== CODE2, "its assignor gets it, a different code");
 
-  // The assignor mails it and records the mailing: the mail number and date, signed with their passkey.
+  // The assignor mails it and records the mailing: the mail number and date.
   let gr = await hrec(g.id);
   e = await hsave(s1.token, phone, { reg: [{ ...gr, instrumentMail: "9407 1111", mailedOn: "2026-11-09", mailingDoc: H32() }] }).then(() => null, (x) => x);
   ok(e?.status === 403, "only its assignor records the mailing (" + e?.status + ")");
@@ -386,7 +363,7 @@ ok((await st()).events.filter((e) => e.id === "PENS-0001-BD-A00004" && e.ev === 
   let onc = await rec(g.id);
   ok(onc.deliveryRef === records.deliveryRef(g.id, "9407 2222 3333", undefined, null) && !onc.mailingDoc && onc.mailedOn === "2026-11-09" && Date.parse(onc.deliveredAt) === Date.parse("2026-11-09"),
     "the assignor's mailing is recorded without the receipt, and its date starts the assignee's 30 days");
-  ok((await sigs("assignment", g.id)).some((r) => r.fn === "recordMailing" && r.signer === a3.id), "signed with the assignor's own passkey");
+  ok((await sigs("assignment", g.id)).some((r) => r.fn === "recordMailing" && r.signer === a3.id), "kept as the assignor's act");
   // ... and attached later, by the assignor, signed: the record's fingerprint takes it in.
   const mdoc = H32();
   gr = await hrec(g.id);
@@ -394,7 +371,7 @@ ok((await st()).events.filter((e) => e.id === "PENS-0001-BD-A00004" && e.ev === 
   onc = await rec(g.id);
   ok(onc.mailingDoc === mdoc && onc.deliveryRef === records.deliveryRef(g.id, "9407 2222 3333", undefined, mdoc) && onc.mailedOn === "2026-11-09"
     && Date.parse(onc.deliveredAt) === Date.parse("2026-11-09"), "the receipt can be attached later; the mailing's date and the 30 days don't move");
-  ok((await sigs("assignment", g.id)).filter((r) => r.fn === "recordMailing" && r.signer === a3.id).length === 2, "attaching it is signed with the assignor's passkey too");
+  ok((await sigs("assignment", g.id)).filter((r) => r.fn === "recordMailing" && r.signer === a3.id).length === 2, "attaching it is kept as their act too");
   gr = await hrec(g.id);
   await hsave(s3b.token, fresh, { reg: [{ ...gr, mailingDoc: H32() }] }).catch(() => {});
   ok((await rec(g.id)).mailingDoc === mdoc, "once attached, the receipt stays as it is");
@@ -406,7 +383,7 @@ ok((await st()).events.filter((e) => e.id === "PENS-0001-BD-A00004" && e.ev === 
   await hsave(s3b.token, fresh, { reg: [{ ...gr, deliveryRef: null, mailedOn: undefined }] });
   ok((await hrec(g.id)).deliveryRef === onc.deliveryRef, "a page that hasn't caught up doesn't undo or repeat the mailing");
 
-  // The assignor records the UCC-3 for the assign-out they made, signed with their passkey; once.
+  // The assignor records the UCC-3 for the assign-out they made; once.
   gr = await hrec(g.id);
   const gdoc = H32();
   e = await hsave(s3b.token, fresh, { reg: [{ ...gr, filingNumber: "UCC3-2026-0555" }] }).then(() => null, (x) => x);
@@ -414,13 +391,13 @@ ok((await st()).events.filter((e) => e.id === "PENS-0001-BD-A00004" && e.ev === 
   await hsave(s3b.token, fresh, { reg: [{ ...gr, filingNumber: "UCC3-2026-0555", filingDoc: gdoc, filingFile: "ucc3.pdf", filedOn: "Nov 11, 2026", filedBy: "Company A" }],
     events: [ev(g.bond, g.id, "FilingRecorded", "UCC3-2026-0555")] });
     ok((await rec(g.id)).filingRef === records.filingRef(g.id, "UCC3-2026-0555", gdoc)
-    && (await sigs("assignment", g.id)).some((r) => r.fn === "recordFiling" && r.signer === a3.id), "the assignor's UCC-3 for their assign-out is recorded, signed with their passkey");
+    && (await sigs("assignment", g.id)).some((r) => r.fn === "recordFiling" && r.signer === a3.id), "the assignor's UCC-3 for their assign-out is recorded, as their act");
   gr = await hrec(g.id);
   e = await hsave(s3b.token, fresh, { reg: [{ ...gr, filingNumber: "UCC3-OTHER", filingDoc: H32() }] }).then(() => null, (x) => x);
   ok(e?.status === 409, "it's recorded once (" + e?.status + ")");
 }
 
-// 8c. The assignee records their own delivery receipt (the issuer mailed A00003): once, with their passkey.
+// 8c. The assignee records their own delivery receipt (the issuer mailed A00003): once.
 {
   let a3 = await hrec("PENS-0001-BD-A00003");
   e = await hsave(s3b.token, fresh, { reg: [{ ...a3, receiptMail: "9407 A00003", receivedOn: "2026-11-10" }] }).then(() => null, (x) => x);
@@ -433,7 +410,7 @@ ok((await st()).events.filter((e) => e.id === "PENS-0001-BD-A00004" && e.ev === 
     const rc = await rec(a3.id);
   ok(rc.receiptRef === records.receiptRef(a3.id, "9407-00003", "2026-11-10", doc) && rc.receivedOn === "2026-11-10"
     && (await sigs("assignment", a3.id)).some((r) => r.fn === "recordReceipt" && r.signer === a3.id),
-    "the assignee's delivery receipt is recorded (tracking number, date, receipt), signed with their passkey");
+    "the assignee's delivery receipt is recorded (tracking number, date, receipt), as their act");
   const mine3 = await hrec(a3.id);
   ok(mine3.receiptMatches === true && !("receiptMail" in mine3), "its tracking number matches the issuer's mailing, and stays out of the public register");
   a3 = await hrec(a3.id);
@@ -443,22 +420,16 @@ ok((await st()).events.filter((e) => e.id === "PENS-0001-BD-A00004" && e.ev === 
   ok(e && e.status >= 400, "nobody else can record it (" + e?.status + ")");
 }
 
-// 9. Every kept signature checks out again against its record's public key, and the counts are right.
+// 9. Every kept act checks out again: its challenge is rebuilt from exactly what it records.
 {
   const db = new pg.Client({ connectionString: DB }); await db.connect();
-  const rows = (await db.query("select s.*, a.data->'holder' as key from holder_signatures s join assignments a on a.id = s.signer order by s.seq")).rows; await db.end();
-  let good = 0;
-  for (const r of rows) {
-    try {
-      holderKeys.checkAssertion({ assertion: r.assertion, challenge: r.challenge, x: r.key.x, y: r.key.y, rpId: RP_ID, origins: ["https://holder.test"] });
-      if (holderKeys.challengeFor({ signerId: r.signer, nonce: r.nonce, fn: r.fn, args: r.args }) === r.challenge) good++;
-    } catch { /* counted as bad */ }
-  }
-  ok(rows.length > 0 && good === rows.length, "all " + rows.length + " kept signatures verify again, each over exactly what it records (" + good + ")");
+  const rows = (await db.query("select * from holder_signatures order by seq")).rows; await db.end();
+  const good = rows.filter((r) => r.assertion.kind === "access-code" && holderKeys.challengeFor({ signerId: r.signer, nonce: r.nonce, fn: r.fn, args: r.args }) === r.challenge).length;
+  ok(rows.length > 0 && good === rows.length, "all " + rows.length + " kept acts check out again, each made with its access code (" + good + ")");
   const mine = rows.filter((r) => r.signer === "PENS-0001-BD-A00001").map((r) => r.fn);
-  ok(mine.join(",") === "registerHolderKey,accept,assignOut,lock,unlock,lock,unlock,lock", "A00001's passkey signed each of its acts: register key, accept, assign out, and each lock and unlock (" + mine.join(", ") + ")");
+  ok(mine.join(",") === "accept,assignOut,lock,unlock,lock,unlock,lock", "A00001's acts are all there: accept, assign out, and each lock and unlock (" + mine.join(", ") + ")");
   const nonces = rows.filter((r) => r.signer === "PENS-0001-BD-A00001").map((r) => r.nonce);
-  ok(nonces.join(",") === "0,1,2,3,4,5,6,7", "each at the next count, so none can be replayed (" + nonces.join(",") + ")");
+  ok(nonces.join(",") === "0,1,2,3,4,5,6", "each at the next count, so none can be replayed (" + nonces.join(",") + ")");
 }
 
 console.log(fails ? `${fails} FAILED` : "ALL PASSED");

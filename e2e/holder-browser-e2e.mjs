@@ -1,6 +1,6 @@
-// Browser end-to-end: a holder signs in on the portal, sets up a device key with a (virtual)
-// passkey authenticator, confirms an assignment, assigns out, and the new assignee rejects.
-// Every act must be signed with the right passkey, and the signatures kept.
+// Browser end-to-end: an assignee opens their assignment on the portal with the access code on
+// their letter, confirms it, assigns out, and the new assignee rejects. Every act is kept.
+// (Connecting a wallet, and its Xaman approvals, are in holder-wallet-e2e.mjs.)
 //
 // Needs Postgres on 127.0.0.1:54329 and the apps built (npm run build). Run from the repo root:
 //   node e2e/holder-browser-e2e.mjs [screenshot-dir]
@@ -58,15 +58,11 @@ await icommit({ bonds: [{ ...(await st()).bonds[0], unassigned: TOTAL - 1_000_00
   id: A1, bond: "PENS-0001-BD", units: 1_000_000, issuedUnits: 1_000_000, docHash: H32() }] });
 await icommit({ reg: [{ ...(await st()).reg[0], instrumentMail: "9407 1000 0000 0000 0000 01", passkeyMail: "9407 1000 0000 0000 0000 01", mailedOn: new Date().toISOString().slice(0, 10), mailingDoc: H32() }] });
 
-// ---- the browser, with a virtual passkey device (platform authenticator, face/fingerprint passes)
+// ---- the browser
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 430, height: 900 }, deviceScaleFactor: 2 });
 const page = await ctx.newPage();
 page.on("pageerror", (e) => console.log("[page error] " + e.message));
-const cdp = await ctx.newCDPSession(page);
-await cdp.send("WebAuthn.enable");
-const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
-  protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
 const shot = async (name) => SHOTS && page.screenshot({ path: SHOTS + "/" + name + ".png", fullPage: true });
 
 {
@@ -81,7 +77,7 @@ await page.goto(H + "/assignee");
 await page.getByLabel("Assignment ID").fill(A1);
 await page.getByRole("button", { name: "Continue" }).click();
 {
-  const box = page.getByLabel("Transfer code");
+  const box = page.getByLabel("Access code");
   await box.pressSequentially(CODE.replace(/-/g, "").toLowerCase().slice(0, 9));
   const typed = await box.inputValue();
   await box.fill(""); await box.fill(" " + CODE.replace(/-/g, " ").toLowerCase() + "  ");
@@ -90,18 +86,15 @@ await page.getByRole("button", { name: "Continue" }).click();
   await box.fill("i0lo1");
   ok(await box.inputValue() === "", "characters a code never holds (I, L, O, 0, 1) don't go in");
 }
-await page.getByLabel("Transfer code").fill(CODE);
+await page.getByLabel("Access code").fill(CODE);
 await shot("1-sign-in");
 await page.getByRole("button", { name: "Continue" }).click();
-await page.getByRole("heading", { name: "Set up this device" }).waitFor({ timeout: 15000 });
-await shot("2-device-setup");
-ok(true, "the mailed code opens the record and asks to set up the device");
-await page.getByRole("button", { name: "Set up device key" }).click();
 await page.getByRole("heading", { name: "Review this assignment" }).waitFor({ timeout: 20000 });
-// The first-time tour: offered once the passkey is set up; this assignee takes it, step by step.
+ok(!(await page.getByText("Set up this device").count()), "the access code opens the record straight away, with no device to set up");
+// The first-time tour: offered when it's first opened; this assignee takes it, step by step.
 {
   await page.getByRole("button", { name: "Show me around" }).waitFor({ timeout: 10000 });
-  ok(await page.getByRole("button", { name: "Skip, I've done this before" }).count() === 1, "after the passkey, the tour is offered, with a way to skip it");
+  ok(await page.getByRole("button", { name: "Skip, I've done this before" }).count() === 1, "on first opening, the tour is offered, with a way to skip it");
   await page.getByRole("button", { name: "Show me around" }).click();
   const titles = [];
   for (let n = 0; n < 10; n++) {
@@ -118,21 +111,15 @@ await page.getByRole("heading", { name: "Review this assignment" }).waitFor({ ti
   ok(titles.length === 6 && !titles.some((t) => /days/.test(t)) && !(await page.getByRole("dialog").count()), "the tour walks through 6 tips, none about a deadline, and closes (" + titles.join(" / ") + ")");
   ok(await page.evaluate(() => localStorage.getItem("assignee-tour-seen")) === "1", "the device remembers the tour was seen");
 }
-ok(!(await page.getByRole("heading", { name: "Your access code" }).count()), "no personal code: the passkey is the key");
-const creds = (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials;
-ok(creds.length === 1 && creds[0].rpId === "localhost", "the device made one passkey for this site");
 const rec1 = (await call(H, "GET", "/api/state")).reg.find((a) => a.id === A1);
-ok(!!rec1.deviceKey?.fingerprint, "the register shows the device key " + rec1.deviceKey?.fingerprint);
+ok(rec1.opened === true && !rec1.deviceKey, "the register shows it was opened, with no device key");
 await shot("3-review");
 
-await page.getByRole("button", { name: /^Accept: confirm with your passkey/ }).click();
+await page.getByRole("button", { name: "Accept", exact: true }).click();
 let saved = null;
 for (let i = 0; i < 30 && !saved; i++) { await page.waitForTimeout(500); const r = (await call(H, "GET", "/api/state")).reg.find((a) => a.id === A1); if (r.status === "Accepted") saved = r; }
-ok(saved?.effective === "holder", "the holder's confirmation, signed on the device, is saved");
+ok(saved?.effective === "holder", "the assignee's acceptance is saved");
 ok(!(await page.getByText(/blockchain|on-chain/i).count()), "the page no longer talks about a blockchain");
-const signCount = (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials[0].signCount;
-ok(signCount >= 2, "the device signed the key registration and the confirmation (" + signCount + " signatures)");
-await page.getByText("Signed with your device key").waitFor({ timeout: 10000 }).catch(() => {});
 // The UCC-3 for the assignment the issuer gave is the issuer's: no form for it on the holder's record.
 ok(!(await page.getByText("Record your UCC-3", { exact: true }).count()), "the holder isn't asked for the UCC-3 of the assignment they were given");
 const ucc3Doc = H32();
@@ -146,7 +133,7 @@ const publicState = await call(H, "GET", "/api/state");
 ok(!JSON.stringify(publicState).includes("9407 1000"), "the public record list never carries the mail number");
 await shot("4-in-effect");
 
-// ---- assign out $10.40 from the screen: no code to type, the device signs it
+// ---- assign out $10.40 from the screen: no code to type
 await page.getByRole("button", { name: "Assign out" }).click();
 ok(!(await page.getByText(/Demo code|6-digit/).count()), "the assign-out screen asks for no typed code");
 await page.getByLabel("Amount to assign").fill("10.40");
@@ -182,16 +169,16 @@ let QR_LINK = ""; // the assignment's own link, as the packet prints it
 }
 // Back on the record, the list offers it again; it was already shown, so it says so.
 await page.getByRole("button", { name: "Back to my record" }).click().catch(() => {});
-const again = page.getByRole("button", { name: /transfer code/ });
+const again = page.getByRole("button", { name: /access code/ });
 if (await again.count()) { await again.first().click(); await page.waitForTimeout(800); }
-ok(await page.getByText(/^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/).count() > 0, "the assignor can show the transfer code again from their record, until it's used");
+ok(await page.getByText(/^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/).count() > 0, "the assignor can show the access code again from their record, until it's opened");
 // The assignor records the certified mailing from their list: click Edit, fill it in, confirm.
 const childCard = page.locator("div.mb-2", { has: page.getByText(child.id + " · ", { exact: false }) }).first();
 await childCard.getByRole("button", { name: "Edit" }).click();
 await childCard.getByLabel("Certified mail number").fill("9407 1000 0000 0000 0000 77");
 ok(await childCard.getByLabel("Date sent").count() === 1, "the sender's delivery receipt asks for the date sent");
 await childCard.locator('input[type="file"]').setInputFiles({ name: "ps3800.pdf", mimeType: "application/pdf", buffer: Buffer.from("certified mail receipt") });
-await page.getByRole("button", { name: "Confirm with your passkey", exact: true }).click();
+await page.getByRole("button", { name: "Confirm", exact: true }).click();
 let mailed = null;
 for (let i = 0; i < 30 && !mailed; i++) { await page.waitForTimeout(500); const r = (await call(H, "GET", "/api/state")).reg.find((a) => a.id === child.id); if (r?.deliveryRef) mailed = r; }
 ok(!!mailed && !!mailed.mailedOn, "the assignor's certified mailing is recorded, with its date (" + mailed?.mailedOn + ")");
@@ -199,63 +186,48 @@ ok(!!mailed && !!mailed.mailedOn, "the assignor's certified mailing is recorded,
 await page.getByRole("button", { name: "Record the UCC-3 for this assignment" }).click();
 await page.getByLabel("Filing number").fill("UCC3-2026-0555");
 await page.locator("div.mt-3", { has: page.getByText(/^Record your UCC-3 for/) }).locator('input[type="file"]').setInputFiles({ name: "ucc3-child.pdf", mimeType: "application/pdf", buffer: Buffer.from("child ucc-3") });
-await page.getByRole("button", { name: /^Record UCC-3: confirm with your passkey/ }).click();
+await page.getByRole("button", { name: "Record UCC-3", exact: true }).click();
 let childUcc = null;
 for (let i = 0; i < 30 && !childUcc; i++) { await page.waitForTimeout(500); const r = (await call(H, "GET", "/api/state")).reg.find((a) => a.id === child.id); if (r?.filingRef && /^0x/.test(r.filingRef)) childUcc = r; }
 ok(childUcc?.filingNumber === "UCC3-2026-0555" && childUcc.filedBy === "Company A", "the assignor records the UCC-3 for their assign-out, with its reference");
-const signs2 = (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials[0].signCount;
-ok(signs2 > signCount, "the device signed the assign-out (" + signs2 + " signatures)");
 
-// ---- the kept signatures
+// ---- the kept acts
 {
   const db = new pg.Client({ connectionString: DB }); await db.connect();
   const fns = (await db.query("select fn from holder_signatures where signer = $1 order by seq", [A1])).rows.map((r) => r.fn); await db.end();
-  ok(fns.join(",") === "registerHolderKey,accept,assignOut,recordMailing,recordFiling",
-    "A00001's passkey signed 5 acts, each kept: key, accept, assign-out, mailing, the assign-out's UCC-3 (" + fns.join(", ") + ")");
+  ok(fns.join(",") === "accept,assignOut,recordMailing,recordFiling",
+    "A00001's 4 acts are each kept: accept, assign-out, mailing, the assign-out's UCC-3 (" + fns.join(", ") + ")");
   ok(!!filed && filed.filingNumber === "UCC3-2026-0417", "the register holds the issuer's UCC-3");
 }
 
-// ---- a second browser with no passkey can sign in, but not act
+// ---- a second browser without the code can't get in
 const other = await browser.newContext({ viewport: { width: 430, height: 900 } });
 const p2 = await other.newPage();
-const cdp2 = await other.newCDPSession(p2);
-await cdp2.send("WebAuthn.enable");
-await cdp2.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
 await p2.goto(H + "/assignee");
 await p2.getByLabel("Assignment ID").fill(A1);
 await p2.getByRole("button", { name: "Continue" }).click();
-await p2.getByRole("button", { name: "Sign in with your passkey" }).waitFor({ timeout: 10000 });
-ok(!(await p2.getByLabel("Transfer code").count()), "once the transfer code is used, Holder access asks for the passkey, not a code");
-ok(await p2.getByText(/Set up/).count() > 0, "and shows when the key was set up");
-await p2.getByRole("button", { name: "Sign in with your passkey" }).click();
-await p2.waitForTimeout(3000);
-ok(!(await p2.getByRole("heading", { name: "Review this assignment" }).count()) && !(await p2.getByRole("button", { name: "Assign out" }).count()), "a device without the passkey can't get in");
-const before = await call(H, "GET", "/api/state");
-// Try to lock it from the other browser: its device has no key for this record, so it can't sign.
-const lockBtn = p2.getByRole("button", { name: /^Lock/ }).first();
-if (await lockBtn.count()) { await lockBtn.click(); await p2.waitForTimeout(500); const go = p2.getByRole("button", { name: /^Lock/ }).last(); if (await go.count()) await go.click(); }
-await p2.waitForTimeout(3000);
-const after = (await call(H, "GET", "/api/state")).reg.find((a) => a.id === A1);
-ok(after.status === "Accepted", "without the device key, nothing changes (" + after.status + ")");
+await p2.getByLabel("Access code").waitFor({ timeout: 10000 });
+ok(true, "Holder access asks for the access code each time");
+await p2.getByLabel("Access code").fill("AAAA-BBBB-CCCC-DDDD");
+await p2.getByRole("button", { name: "Continue" }).click();
+await p2.getByText(/doesn't match/).waitFor({ timeout: 10000 }).catch(() => {});
+ok(await p2.getByText(/That access code doesn't match\. 4 attempts remaining/).count() === 1, "a wrong code doesn't get in, and says how many tries are left");
+ok(!(await p2.getByRole("button", { name: "Assign out" }).count()), "nothing of the record opens without it");
+await other.close();
 
-// ---- the new assignee, on their own device: transfer code -> passkey -> reject with a reason
+// ---- the new assignee, on their own device: link and access code -> reject with a reason
 {
   const ctx3 = await browser.newContext({ viewport: { width: 430, height: 900 }, deviceScaleFactor: 2 });
   const p3 = await ctx3.newPage();
-  const cdp3 = await ctx3.newCDPSession(p3);
-  await cdp3.send("WebAuthn.enable");
-  await cdp3.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
   // The assignee scans the packet's QR code: the portal opens with the assignment ID in and asks for the code.
   await p3.goto(QR_LINK);
   ok(!(await p3.getByRole("button", { name: "Request access" }).count()), "there's no Request access tab");
-  await p3.getByLabel("Transfer code").waitFor({ timeout: 15000 });
-  ok((await p3.getByLabel("Assignment ID").inputValue()) === child.id, "the assignment's link opens the portal straight to its transfer code");
-  await p3.getByLabel("Transfer code").fill(TRANSFER);
+  await p3.getByLabel("Access code").waitFor({ timeout: 15000 });
+  ok((await p3.getByLabel("Assignment ID").inputValue()) === child.id, "the assignment's link opens the portal straight to its access code");
+  await p3.getByLabel("Access code").fill(TRANSFER);
   await p3.getByRole("button", { name: "Continue" }).click();
-  await p3.getByRole("heading", { name: "Set up this device" }).waitFor({ timeout: 15000 });
-  ok(true, "the assignee opens the assign-out with the transfer code and is asked for a passkey");
-  await p3.getByRole("button", { name: "Set up device key" }).click();
   await p3.getByRole("heading", { name: "Review this assignment" }).waitFor({ timeout: 20000 });
+  ok(true, "the assignee opens the assign-out with the access code");
   // Not their first assignment: they skip the tour.
   await p3.getByRole("button", { name: "Skip, I've done this before" }).click();
   ok(!(await p3.getByRole("dialog").count()), "the tour can be skipped");
@@ -266,7 +238,7 @@ ok(after.status === "Accepted", "without the device key, nothing changes (" + af
     "the assignee's delivery receipt asks for the date received, with the same certified mail number filled in");
   await p3.getByLabel("Certified mail number on the receipt").fill("9407-1000-0000-0000-0000-77");
   await p3.locator('input[type="file"]').first().setInputFiles({ name: "usps-delivered.pdf", mimeType: "application/pdf", buffer: Buffer.from("delivered") });
-  await p3.getByRole("button", { name: "Confirm with your passkey", exact: true }).click();
+  await p3.getByRole("button", { name: "Confirm", exact: true }).click();
   let got = null;
   for (let i = 0; i < 30 && !got; i++) { await p3.waitForTimeout(500); const r = (await call(H, "GET", "/api/state")).reg.find((a) => a.id === child.id); if (r?.receiptRef) got = r; }
   ok(!!got && got.receiptMatches === true, "the assignee's delivery receipt is recorded, and its tracking number matches the assignor's mailing");
@@ -278,14 +250,14 @@ ok(after.status === "Accepted", "without the device key, nothing changes (" + af
   await p3.getByRole("button", { name: "Reject this assignment" }).click();
   const why = p3.getByLabel(/Reason for rejecting/);
   await why.fill("Not the amount we agreed.");
-  ok(await p3.getByRole("button", { name: /^Reject: confirm with your passkey/ }).isDisabled(), "a short reason can't be submitted");
+  ok(await p3.getByRole("button", { name: "Reject", exact: true }).isDisabled(), "a short reason can't be submitted");
   await why.fill("The amount on the instrument I received does not match what the register shows, and I did not agree to take this portion " +
     "from the assignor. I have not signed anything about it and would like the issuer to review how this assignment was created. Please return it.");
   await shot("7-assignee-reject");
-  await p3.getByRole("button", { name: /^Reject: confirm with your passkey/ }).click();
+  await p3.getByRole("button", { name: "Reject", exact: true }).click();
   let rj = null;
   for (let i = 0; i < 30 && !rj; i++) { await p3.waitForTimeout(500); const r = (await call(H, "GET", "/api/state")).reg.find((a) => a.id === child.id); if (r.status === "Rejected") rj = r; }
-  ok(!!rj && rj.rejectionReason.length >= 255, "the assignee's rejection, signed with their passkey, is saved with its reason");
+  ok(!!rj && rj.rejectionReason.length >= 255, "the assignee's rejection is saved with its reason");
   ok((await call(H, "GET", "/api/state")).reg.find((a) => a.id === A1).units === 1_000_000, "the $10.40 is back on the assignor's record");
   await ctx3.close();
 }

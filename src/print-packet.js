@@ -1,5 +1,5 @@
 // The printable mailing packet for a new assignee: one letter with everything they need, the
-// assignment's entries, its own link and QR code, the transfer code, and how to take its units
+// assignment's entries, its own link and QR code, the access code, and how to take its units
 // on the ledger. It goes in the one certified mailing with the signed instrument. Opens in a new
 // window and prints.
 
@@ -11,7 +11,7 @@ import QRCode from "qrcode";
 /**
  * An assignment's own link on the assignee portal: /assignee/<token>, a random token the registry
  * made for it (never the record number, so it can't be guessed). It opens that assignment's
- * sign-in: the transfer code printed on the letter the first time, the passkey after.
+ * sign-in, with the access code printed on the letter.
  */
 export const assigneeLink = (site, token) => site.replace(/\/+$/, "") + "/assignee/" + encodeURIComponent(token);
 
@@ -29,7 +29,7 @@ const longDate = (d = new Date()) => d.toLocaleDateString("en-US", { month: "lon
 
 /**
  * rec:   the assignment record (id, bond, units, party, contact, position, address, assignor, created, docHash, filingNumber)
- * code:  its transfer code (omit to print the letter alone)
+ * code:  its access code (omit to print the letter alone)
  * bond:  the bond record (title, total), for the proportion
  * from:  who is sending it (the issuer for its own assignments, the assignor for an assign-out)
  * issuer: the issuer's name, for questions
@@ -58,17 +58,16 @@ export function packetHtml({ rec, code, link, bond, from, issuer, sentBy, site =
   ].filter(Boolean);
   const ledgerName = token?.ledger === "stellar" ? "Stellar" : token?.ledger === "hedera" ? "Hedera" : "XRP Ledger";
   const unitSteps = [
-    `Once you've accepted, choose <b>Receive them in your own wallet</b> on your assignment's page and enter your wallet's address${token?.ledger === "xrpl" || !token ? " (an XRP address starting with r; Xaman works)" : ""}.`,
-    `In that wallet, add the token above${!token || token.ledger === "xrpl" ? " (in Xaman: opt in to it)" : ""}. The registry then sends your units; they're yours to hold or send to anyone who has added the token, and the register records each transfer.`,
+    `On your assignment's page, choose <b>Connect your wallet with Xaman</b> and approve the sign-in in Xaman. Nothing is sent or charged.`,
+    `In that wallet, add the token above${!token || token.ledger === "xrpl" ? " (in Xaman: opt in to it)" : ""}. Once your assignment is in effect the registry sends your units; they're yours to hold or send to anyone who has added the token, and the register records each transfer.`,
   ];
   const steps = [
     `Scan the QR code at the top right with your phone's camera, or go to <b>${esc(own)}</b>: your assignment's own page. Bookmark it.`,
-    code ? `Enter your transfer code: <span class="code">${esc(code)}</span>. It works once; after your passkey is set up it no longer opens anything.`
-      : `Enter the transfer code you were given. It works once.`,
-    `Set up your passkey straight away when asked: your phone or computer (face, fingerprint or PIN), a password manager, or a security key such as a YubiKey. From then on it is how you sign in and approve every action.`,
+    code ? `Enter your access code: <span class="code">${esc(code)}</span>. It opens your assignment whenever you come back.`
+      : `Enter the access code you were given. It opens your assignment whenever you come back.`,
     `Review the assignment and check the amount against the signed instrument in this mailing.`,
     `Record your delivery receipt: the certified mail number, the date you received this, and a copy of the receipt (USPS confirmation or signed return receipt).`,
-    `If you wish, accept the assignment, or reject it with a written reason of at least 255 characters. A response isn't required; either is confirmed with your passkey and recorded on the register.`,
+    `If you wish, accept the assignment, or reject it with a written reason of at least 255 characters. A response isn't required; either is recorded on the register.`,
   ];
   const letter = `
   <section class="page">
@@ -103,14 +102,13 @@ export function packetHtml({ rec, code, link, bond, from, issuer, sentBy, site =
     <ol>${steps.map((s) => `<li>${s}</li>`).join("")}</ol>
     ${token ? `<h2>Your units on the ${esc(ledgerName)}</h2>
     <p>Your assignment is also <b>${esc(units.toLocaleString("en-US"))} units</b> of the bond's token on the ${esc(ledgerName)}: one unit per dollar${token?.tokenId ? `, token <span class="mono small">${esc(token.tokenId)}</span>` : ""}.
-      The registry holds them for you until you name a wallet.</p>
+      The registry holds them for you until you connect a wallet.</p>
     <ol>${unitSteps.map((x) => `<li>${x}</li>`).join("")}</ol>` : ""}
     <h2>Good to know</h2>
     <ul>
       <li>Anyone can check this assignment without signing in: choose <b>Verify</b> at ${esc(portal)} and enter the assignment ID.
         You can check your copy of the instrument there too.</li>
-      <li>Keep this letter private: the transfer code on it opens your assignment until your passkey is set up.</li>
-      <li>Nobody can reset or replace your passkey, not even ${esc(issuer)}: it is your control of this assignment. Use one that syncs to your account or password manager, or keep your security key safe.</li>
+      <li>Keep this letter private: the access code on it opens your assignment. Once you connect a wallet, every action is approved in Xaman from that wallet, so the letter alone can't change anything.</li>
       <li>Once it's in effect you can assign portions onward from the same page, and record the UCC-3 for each.</li>
     </ul>
     <table class="keep">

@@ -56,7 +56,7 @@ const TERMINAL = ["Redeemed", "Superseded", "Cancelled", "Rejected"];
 // that no authenticated response came; it doesn't decide what that means.
 const RESPONSE_DAYS = Number(process.env.RESPONSE_DAYS || 30);
 // Never stored in the record itself: credential state lives in its own table.
-const SECRET_KEYS = ["passkey", "credLocked", "hasPasskey", "attempts", "chain", "deviceKey", "accessCode",
+const SECRET_KEYS = ["passkey", "credLocked", "hasPasskey", "attempts", "chain", "deviceKey", "accessCode", "opened", "walletConnected", "wallet",
   // Kept by the server only: the holder's device key and when the mailing went out.
   "holder", "deliveredAt",
   // A pledge's lender's passkey, and whether they've claimed it (shown, never taken from a page).
@@ -86,6 +86,8 @@ async function migrate() {
       create table if not exists assignments (
         id text primary key, bond text not null, data jsonb not null,
         created_at timestamptz not null default clock_timestamp());
+      -- Xaman approvals an assignee gave from their connected wallet: each counts once.
+      create table if not exists holder_approvals (uuid text primary key, used_at timestamptz not null default now());
       create table if not exists credentials (
         id text primary key, salt text not null, hash text not null,
         attempts int not null default 0, locked boolean not null default false,
@@ -373,7 +375,7 @@ const HOLDER_FIELDS = ["status", "units", "accepted", "effective", "effectiveOn"
 // What a pledge's lender may change: releasing it, which clears the lock.
 const LENDER_FIELDS = ["status", "lockKind", "lockReason", "lockedOn", "pledgeTo", "pledgeContact"];
 const LOCK_FIELDS = ["lockKind", "lockReason", "lockedOn", "pledgeTo", "pledgeContact"];
-const IGNORED = ["rev", "chain", "deviceKey", "hasPasskey", "credLocked", "holder", "deliveredAt", "noResponseAsOf", "cancelledBy", "address", "instrumentMail", "passkeyMail", "requestedContact"];
+const IGNORED = ["rev", "chain", "deviceKey", "hasPasskey", "credLocked", "holder", "opened", "walletConnected", "wallet", "deliveredAt", "noResponseAsOf", "cancelledBy", "address", "instrumentMail", "passkeyMail", "requestedContact"];
 function changedFields(before, after) {
   return [...new Set([...Object.keys(before), ...Object.keys(after)])]
     .filter((k) => !IGNORED.includes(k) || k === "requestedContact")
@@ -490,6 +492,12 @@ const LOCK_KINDS = ["pledge", "sale", "compromise", "other"];
 const dayLabel = () => new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 const isoDay = () => new Date().toISOString().slice(0, 10);
 
+/* Whether the assignee has opened their assignment with its access code (or, before access codes
+   were reusable, set up a passkey on it). */
+const openedBy = (data) => !!(data?.holder?.since || activeKey(data));
+/* The XRPL wallet the assignee connected (with Xaman): from then on it approves their acts. */
+const walletOf = (data) => data?.holder?.wallet || null;
+
 function deviceKeyOf(data) {
   const k = activeKey(data);
   return k ? { fingerprint: holderKeys.fingerprint(k.x), since: k.since, credId: k.credId } : null;
@@ -518,7 +526,8 @@ async function readState(bondFilter, params) {
     }),
     reg: regs.rows.map(({ data, rev }) => {
       const out = { ...data, rev: Number(rev), hasPasskey: cred.has(data.id), credLocked: cred.get(data.id)?.locked || false,
-        deviceKey: deviceKeyOf(data), ...(APP === "holder" ? {} : { accessCode: sealed.get(data.id) || null }) };
+        deviceKey: deviceKeyOf(data), opened: openedBy(data), walletConnected: !!data.holder?.wallet,
+        ...(APP === "holder" ? {} : { accessCode: sealed.get(data.id) || null, wallet: data.holder?.wallet?.address || null }) };
       delete out.holder;
       out.pledgeClaimed = claimed(data);
       delete out.lender;
@@ -874,8 +883,8 @@ if (APP === "holder") {
         // The assignor can only cancel an assign-out; the parent of a new holder only closes when emptied.
         if (role === "assignor" && before && a.status !== before.status && a.status !== "Cancelled") throw new Reject(403, "Only the new assignee can do that.");
         if (role === "assignor" && before && a.status === "Cancelled" && before.status !== "Cancelled") a.cancelledBy = "assignor";
-        if (role === "assignor" && before && a.status === "Cancelled" && activeKey(before))
-          throw new Reject(409, a.party + " has already claimed " + a.id + "; only they can accept or reject it now.");
+        if (role === "assignor" && before && a.status === "Cancelled" && openedBy(before))
+          throw new Reject(409, a.party + " has already opened " + a.id + " with their access code; only they can accept or reject it now.");
         if (role === "holder" && before?.origin === "AssignOut" && a.status === "Cancelled") throw new Reject(403, "The assignee can reject it, not cancel it.");
         if (role === "parent" && a.status !== before.status && !(a.status === "Superseded" && Number(a.units) === 0)) throw new Reject(403, "You can't change " + a.id + ".");
         if (role === "holder" && a.status === "Accepted" && before?.status === "Issued") Object.assign(a, { effective: "holder" });
@@ -966,15 +975,30 @@ if (APP === "holder") {
     // Each signed act: the signer's key, its next count, and the challenge built from the act.
     const used = new Map();
     let next = 0;
+    // Acts approved in the assignee's connected wallet: checked together, after the save is applied.
+    const walletActs = [];
     const authFor = async (op) => {
       if (op.signer === "$SESSION" && session) op.signer = session.id;
       if (!session || op.signer !== session.id) throw new Reject(403, "Only the assignee of " + op.signer + " can sign this.");
       const data = await subjectOf(c, op.signer, { signing: true });
-      const key = activeKey(data);
-      if (!key) throw new Reject(409, "Set up your device first: sign in again and confirm with your phone or computer.");
+      const key = activeKey(data), wallet = walletOf(data);
       const nonce = startNonce(data) + (used.get(op.signer) || 0);
       const challenge = challengeOf(op.signer, nonce, op.fn, op.args);
       used.set(op.signer, (used.get(op.signer) || 0) + 1);
+      // A connected wallet approves every act, in Xaman: then the access code alone only opens the page.
+      if (wallet) {
+        if (mode.collect) { mode.collect.push({ fn: op.fn, ref: op.ref, challenge, wallet: wallet.address }); return; }
+        walletActs.push({ challenge, wallet: wallet.address });
+        await records.keepSignature(c, { ...op, nonce, challenge, assertion: { kind: "xaman", uuid: String(mode.approval || ""), account: wallet.address } });
+        return;
+      }
+      // No wallet yet: the session the access code opened is the authority.
+      if (!key) {
+        if (mode.collect) return;
+        await records.keepSignature(c, { ...op, nonce, challenge, assertion: { kind: "access-code", session: op.signer } });
+        return;
+      }
+      // An assignment secured with a passkey before access codes were reusable.
       if (mode.collect) { mode.collect.push({ fn: op.fn, ref: op.ref, challenge, credId: key.credId }); return; }
       const assertion = (mode.assertions || [])[next++];
       if (!assertion) throw new Reject(400, "This change needs your device's confirmation.");
@@ -982,6 +1006,7 @@ if (APP === "holder") {
       await records.keepSignature(c, { ...op, nonce, challenge, assertion: kept });
     };
     const revs = await applyCommit(c, { bonds: [], reg: clean, events, authFor });
+    if (walletActs.length && !mode.collect) await checkApproval(c, session.id, mode.approval, walletActs[0].wallet, walletActs.map((w) => w.challenge));
     // Each new assign-out gets its assignee's access code now, signed off by the assignor's device,
     // and sealed for the issuer. The assignor never sees it.
     if (!mode.collect)
@@ -1029,12 +1054,125 @@ if (APP === "holder") {
 
   app.post("/api/commit", wrap(async (req, res) => {
     const nv = await tx(async (c) => {
-      const revs = await holderSave(c, req.body, { assertions: req.body?.assertions || [] }, req);
+      const revs = await holderSave(c, req.body, { assertions: req.body?.assertions || [], approval: req.body?.approval || null }, req);
       // XRPL NFTs follow the assignee's acts too: the issuer service syncs the bond (sent on commit).
       if (nfts.enabled) for (const b of new Set((req.body?.reg || []).map((a) => String(a.bond || "")).filter(Boolean))) await nfts.requestSync(c, b);
       return { version: await bump(c), revs };
     });
     res.json(nv);
+  }));
+
+  async function markOpened(c, id, data) {
+    const lender = isLender(id), base = baseOf(id);
+    const was = (await c.query("select data->$2 as k from assignments where id = $1", [base, keyPath(id)])).rows[0]?.k || {};
+    await c.query("update assignments set data = data || jsonb_build_object($3::text, $2::jsonb), rev = rev + 1 where id = $1",
+      [base, JSON.stringify({ ...was, nonce: Number(was.nonce || 0), since: stampNow(), ...(lender ? { claimedOn: isoDay() } : {}) }), keyPath(id)]);
+    await c.query("delete from sealed_codes where id = $1", [id]);
+    await c.query("insert into events (eid, bond, assignment, data) values ($1, $2, $3, $4)",
+      [crypto.randomUUID(), data.bond, base, { bond: data.bond, id: base, t: stampNow(), ev: lender ? "PledgeClaimed" : "AccessCodeUsed", actor: lender ? "LENDER" : "HOLDER",
+        ref: lender ? data.party + " opened the pledge with their access code" : "First opened with its access code" }]);
+    await bump(c);
+  }
+
+  // Xaman approvals from the assignee's connected wallet. Each request's identifier carries a hash of
+  // exactly what it approves (and a random tail, as Xaman wants each one unique); each counts once.
+  const approvalTag = (what) => crypto.createHmac("sha256", SESSION_SECRET).update(what).digest("hex").slice(0, 24);
+  const newApprovalId = (what) => approvalTag(what) + "." + crypto.randomBytes(4).toString("hex");
+  const actsKey = (signer, challenges) => "acts|" + signer + "|" + challenges.join("|");
+  async function checkApproval(c, signer, uuid, account, challenges, what = actsKey(signer, challenges)) {
+    if (!uuid) throw new Reject(400, "Approve this in Xaman, from the wallet connected to " + baseOf(signer) + ".");
+    let r;
+    try { r = await xaman.readSignIn(String(uuid)); } catch (e) { throw new Reject(502, e.message); }
+    if (r.state !== "signed") throw new Reject(409, r.state === "pending" ? "Approve it in Xaman first." : "The Xaman request was " + r.state + ". Start again.");
+    if (r.account !== account) throw new Reject(403, "That was approved from " + r.account + ", not the wallet connected to " + baseOf(signer) + " (" + account + ").");
+    if (String(r.identifier || "").split(".")[0] !== approvalTag(what)) throw new Reject(409, "That Xaman approval was for something else. Start again.");
+    const fresh = await c.query("insert into holder_approvals (uuid) values ($1) on conflict do nothing", [String(uuid)]);
+    if (!fresh.rowCount) throw new Reject(409, "That Xaman approval has already been used. Start again.");
+  }
+  const xamanReady = () => { if (!xaman.configured()) throw new Reject(404, "Xaman isn't set up on this site yet."); };
+  const xamanOut = (r) => ({ uuid: r.uuid, link: r.link, qr: r.qrPng });
+
+  // Approving a save in Xaman: what it approves comes from /api/holder/prepare.
+  app.post("/api/holder/approve", wrap(async (req, res) => {
+    const session = needSession(req.body?.token);
+    xamanReady();
+    const data = await subjectOf(pool, session.id);
+    const w = walletOf(data);
+    if (!w) throw new Reject(409, "No wallet is connected to " + baseOf(session.id) + "; your access code approves your actions.");
+    const challenges = (Array.isArray(req.body?.challenges) ? req.body.challenges : []).map(String);
+    if (!challenges.length) throw new Reject(400, "Nothing to approve.");
+    const what = String(req.body?.what || "a change").slice(0, 120);
+    try {
+      res.json(xamanOut(await xaman.createSignIn({ identifier: newApprovalId(actsKey(session.id, challenges)),
+        instruction: "Interest Registry: approve " + what + " on " + baseOf(session.id) + ".", expireMinutes: 10 })));
+    } catch (e) { throw new Reject(502, e.message); }
+  }));
+  // Where a Xaman request stands (approval or wallet connection).
+  app.post("/api/holder/xaman/check", wrap(async (req, res) => {
+    needSession(req.body?.token);
+    xamanReady();
+    try {
+      const r = await xaman.readSignIn(String(req.body?.uuid || ""));
+      res.json({ state: r.state, account: r.account || null });
+    } catch (e) { throw new Reject(502, e.message); }
+  }));
+  // Connecting a wallet: the assignee signs in with it in Xaman, which proves it's theirs. Replacing a
+  // connected wallet also needs the current one's approval.
+  const walletKey = (signer) => "wallet|" + signer;
+  const replaceKey = (signer, account) => "rewallet|" + signer + "|" + account;
+  app.post("/api/holder/wallet/start", wrap(async (req, res) => {
+    const session = needSession(req.body?.token);
+    xamanReady();
+    const data = await subjectOf(pool, session.id);
+    if (!data) throw new Reject(404, "No such record.");
+    if (TERMINAL.includes(data.status)) throw new Reject(409, baseOf(session.id) + " is " + data.status + ".");
+    try {
+      res.json(xamanOut(await xaman.createSignIn({ identifier: newApprovalId(walletKey(session.id)),
+        instruction: "Interest Registry: connect this wallet to " + (isLender(session.id) ? "your pledge of " : "your assignment ") + baseOf(session.id) + ".", expireMinutes: 10 })));
+    } catch (e) { throw new Reject(502, e.message); }
+  }));
+  app.post("/api/holder/wallet/finish", wrap(async (req, res) => {
+    const session = needSession(req.body?.token);
+    xamanReady();
+    let r;
+    try { r = await xaman.readSignIn(String(req.body?.uuid || "")); } catch (e) { throw new Reject(502, e.message); }
+    if (r.state !== "signed") throw new Reject(409, r.state === "pending" ? "Approve it in Xaman first." : "The Xaman request was " + r.state + ". Start again.");
+    if (String(r.identifier || "").split(".")[0] !== approvalTag(walletKey(session.id))) throw new Reject(409, "That Xaman request was for something else. Start again.");
+    const account = r.account;
+    const out = await tx(async (c) => {
+      const data = await subjectOf(c, session.id, { forUpdate: true });
+      if (!data) throw new Reject(404, "No such record.");
+      const cur = walletOf(data);
+      if (cur?.address === account) return { ok: true, wallet: account };
+      if (cur) {
+        // The current wallet approves the change: first ask, then check its answer.
+        if (!req.body?.approval) {
+          try {
+            return { needsApproval: { current: cur.address, ...xamanOut(await xaman.createSignIn({ identifier: newApprovalId(replaceKey(session.id, account)),
+              instruction: "Interest Registry: let " + account + " replace this wallet on " + baseOf(session.id) + ".", expireMinutes: 10 })) } };
+          } catch (e) { throw new Reject(502, e.message); }
+        }
+        await checkApproval(c, session.id, req.body.approval, cur.address, [], replaceKey(session.id, account));
+      }
+      const fresh = await c.query("insert into holder_approvals (uuid) values ($1) on conflict do nothing", [String(req.body.uuid)]);
+      if (!fresh.rowCount) throw new Reject(409, "That Xaman request has already been used. Start again.");
+      const base = baseOf(session.id), path = keyPath(session.id);
+      await c.query("update assignments set data = jsonb_set(data, $2::text[], $3::jsonb), rev = rev + 1 where id = $1",
+        [base, "{" + path + ",wallet}", JSON.stringify({ network: "xrpl", address: account, since: stampNow() })]);
+      await c.query("insert into events (eid, bond, assignment, data) values ($1, $2, $3, $4)", [crypto.randomUUID(), data.bond, base,
+        { bond: data.bond, id: base, t: stampNow(), ev: cur ? "WalletReplaced" : "WalletConnected", actor: isLender(session.id) ? "LENDER" : "HOLDER",
+          ref: "XRP Ledger " + account + (cur ? " (was " + cur.address + ")" : "") }]);
+      // The assignee's units (or NFT) go to the wallet they connected.
+      if (!isLender(session.id) && nfts.enabled) {
+        await c.query(`insert into xrpl_nft_refs (ref, wallet, ledger, updated_at, updated_by) values ($1, $2, 'xrpl', now(), 'assignee')
+          on conflict (ref) do update set wallet = excluded.wallet, ledger = 'xrpl', updated_at = now(), updated_by = 'assignee'
+          where xrpl_nft_refs.ledger is null or xrpl_nft_refs.ledger = 'xrpl'`, [base, account]); // another ledger moves only with the issuer's approval
+        await nfts.requestSync(c, data.bond);
+      }
+      await bump(c);
+      return { ok: true, wallet: account, replaced: cur?.address || null, bond: data.bond };
+    });
+    res.json(out);
   }));
 
   // Holder access starts with the assignment ID alone. The answer says what opens it: the one-time
@@ -1059,7 +1197,7 @@ if (APP === "holder") {
     }
     const cred = (await pool.query(`select locked and updated_at > now() - make_interval(mins => $2) as locked,
       ceil(extract(epoch from (updated_at + make_interval(mins => $2) - now())) / 60)::int as wait from credentials where id = $1`, [id, LOCK_MINUTES])).rows[0];
-    if (!cred) return res.json({ mode: "none", error: "No transfer code has been issued for this assignment yet." });
+    if (!cred) return res.json({ mode: "none", error: "No access code has been issued for this assignment yet." });
     return res.json({ mode: cred.locked ? "locked" : "code", id, ...(cred.locked ? { wait: cred.wait } : {}) });
   }));
 
@@ -1089,11 +1227,10 @@ if (APP === "holder") {
         const data = await subjectOf(c, id);
         if (isLender(id) && !data) return { ok: false, code: "nokey", error: "There's no pledge of " + baseOf(id) + " to claim." };
         if (activeKey(data)) return { ok: false, code: "passkey", error: "This assignment is secured with a passkey. Sign in with it." };
-        const key = activeKey(data);
-        return { ok: true, token: signToken(id), rpId: site(req).rpId, device: key ? { credId: key.credId, fingerprint: holderKeys.fingerprint(key.x) } : null,
-          // A new passkey for this record: the browser makes it with these.
-          enroll: key ? null : { userId: crypto.createHash("sha256").update("holder:" + id).digest("base64url"), name: id,
-            displayName: data?.party || id, challenge: crypto.randomBytes(32).toString("base64url"), rpId: site(req).rpId } };
+        // The first time it's opened: recorded, and the code is no longer shown to whoever mailed it.
+        // For a pledge's lender, this claims the pledge: from then on only they can release it.
+        if (!data.holder?.since) await markOpened(c, id, data);
+        return { ok: true, token: signToken(id), rpId: site(req).rpId, device: null, wallet: walletOf(data)?.address || null };
       }
       const attempts = cred.attempts + 1, locked = attempts >= MAX_ATTEMPTS;
       await c.query("update credentials set attempts = $2, locked = $3, updated_at = now() where id = $1", [id, attempts, locked]);
@@ -1106,10 +1243,11 @@ if (APP === "holder") {
   // The signed-in holder's own record details the public portal hides: the certified mail number.
   app.post("/api/holder/mine", wrap(async (req, res) => {
     const session = needSession(req.body?.token);
-    if (isLender(session.id)) return res.json({ id: session.id });
+    if (isLender(session.id)) return res.json({ id: session.id, wallet: walletOf(await subjectOf(pool, session.id))?.address || null, xaman: xaman.configured() });
     const d = (await pool.query("select data from assignments where id = $1", [session.id])).rows[0]?.data;
     if (!d) throw new Reject(404, "No such record.");
-    res.json({ id: d.id, instrumentMail: d.instrumentMail || null, passkeyMail: d.passkeyMail || null, receiptMail: d.receiptMail || null });
+    res.json({ id: d.id, instrumentMail: d.instrumentMail || null, passkeyMail: d.passkeyMail || null, receiptMail: d.receiptMail || null,
+      wallet: walletOf(d)?.address || null, xaman: xaman.configured() });
   }));
 
   // The assignor's view of their new assignee's transfer code, to deliver with the signed
@@ -1133,7 +1271,7 @@ if (APP === "holder") {
       if (id === session.id + LENDER && !isLender(session.id)) {
         const d = (await c.query("select data from assignments where id = $1", [session.id])).rows[0]?.data;
         const row = (await c.query("select * from sealed_codes where id = $1 for update", [id])).rows[0];
-        if (!row) throw new Reject(claimed(d) ? 409 : 404, claimed(d) ? "Your lender has claimed the pledge; their code no longer exists." : "Not saved yet.");
+        if (!row) throw new Reject(claimed(d) ? 409 : 404, claimed(d) ? "Your lender has opened the pledge with their access code; it's no longer shown." : "Not saved yet.");
         await c.query("update sealed_codes set revealed_at = coalesce(revealed_at, now()), revealed_by = coalesce(revealed_by, 'assignee') where id = $1", [id]);
         return { code: unseal(row.sealed), link: await linkOf(c, id) };
       }
@@ -1141,58 +1279,10 @@ if (APP === "holder") {
       if (!d) throw new Reject(404, "Not saved yet.");
       if (d.origin !== "AssignOut" || d.parent !== session.id) throw new Reject(403, "That isn't one of your assign-outs.");
       const row = (await c.query("select * from sealed_codes where id = $1 for update", [id])).rows[0];
-      if (!row) throw new Reject(activeKey(d) ? 409 : 404, activeKey(d) ? d.party + " has used their transfer code; it no longer exists." : "Not saved yet.");
+      if (!row) throw new Reject(openedBy(d) ? 409 : 404, openedBy(d) ? d.party + " has opened their assignment with the access code; it's no longer shown." : "Not saved yet.");
       const code = unseal(row.sealed);
       await c.query("update sealed_codes set revealed_at = coalesce(revealed_at, now()), revealed_by = coalesce(revealed_by, 'assignor') where id = $1", [id]);
       return { code, link: await linkOf(c, id) };
-    });
-    res.json(out);
-  }));
-
-  // ---- registering the holder's device key: create a passkey, then sign its registration with it.
-  async function keyPlan(c, body, req) {
-    const session = needSession(body?.token);
-    holderKeys.checkCreation({ clientDataJSON: body?.clientDataJSON, ...site(req) });
-    let x, y;
-    try { ({ x, y } = holderKeys.keyFromSpki(body?.spki)); } catch (e) { throw new Reject(422, e.message); }
-    const credId = String(body?.credId || "");
-    if (!/^[A-Za-z0-9_-]{16,}$/.test(credId)) throw new Reject(400, "The device didn't give a key ID.");
-    const rec = await subjectOf(c, session.id, { forUpdate: true });
-    if (!rec) throw new Reject(404, isLender(session.id) ? "There's no pledge to claim." : "No such record.");
-    if (TERMINAL.includes(rec.status) || ["AwaitingCredential", "CredentialRequested"].includes(rec.status))
-      throw new Reject(422, rec.id + " is " + rec.status + "; a device key can't be added now.");
-    if (activeKey(rec)) throw new Reject(409, "This record already has a device key. Sign in with that passkey; it can't be reset or replaced.");
-    const doc = deviceDoc(rec.id, credId), args = keyArgs(rec, x, y, doc), nonce = startNonce(rec);
-    return { session, rec, x, y, credId, doc, args, nonce, challenge: challengeOf(rec.id, nonce, isLender(rec.id) ? "claimPledge" : "registerHolderKey", args) };
-  }
-
-  app.post("/api/holder/key/prepare", wrap(async (req, res) => {
-    const plan = await tx((c) => keyPlan(c, req.body, req));
-    res.json({ challenge: plan.challenge, credId: plan.credId });
-  }));
-
-  app.post("/api/holder/key", wrap(async (req, res) => {
-    const out = await tx(async (c) => {
-      const p = await keyPlan(c, req.body, req);
-      const auth = holderKeys.checkAssertion({ assertion: req.body?.assertion, challenge: p.challenge, x: p.x, y: p.y, ...site(req) });
-      const holder = { credId: p.credId, x: p.x, y: p.y, nonce: p.nonce + 1, since: stampNow() };
-      const lender = isLender(p.rec.id), base = baseOf(p.rec.id);
-      await c.query("update assignments set data = data || jsonb_build_object($3::text, $2::jsonb), rev = rev + 1 where id = $1",
-        [base, JSON.stringify(lender ? { ...holder, claimedOn: isoDay() } : holder), keyPath(p.rec.id)]);
-      await records.keepSignature(c, { ref: base, signer: p.rec.id, fn: lender ? "claimPledge" : "registerHolderKey", args: p.args, nonce: p.nonce, challenge: p.challenge, assertion: auth });
-      await c.query("insert into events (eid, bond, assignment, data) values ($1, $2, $3, $4)",
-        [crypto.randomUUID(), p.rec.bond, base, { bond: p.rec.bond, id: base, t: stampNow(), ev: lender ? "PledgeClaimed" : "DeviceKeyRegistered", actor: lender ? "LENDER" : "HOLDER",
-          ref: (lender ? p.rec.party + "'s device key " : "Device key ") + holderKeys.fingerprint(p.x) }]);
-      // The mailed code was a one-time transfer code: whoever mailed it (the issuer, or the assignor
-      // for an assign-out) knows it. With the holder's own passkey set up, it's used up: from now on
-      // the passkey alone opens the record.
-      await c.query("delete from credentials where id = $1", [p.rec.id]);
-      await c.query("delete from sealed_codes where id = $1", [p.rec.id]);
-      await c.query("insert into events (eid, bond, assignment, data) values ($1, $2, $3, $4)",
-        [crypto.randomUUID(), p.rec.bond, base, { bond: p.rec.bond, id: base, t: stampNow(), ev: "TransferCodeUsed", actor: lender ? "LENDER" : "HOLDER",
-          ref: "Passkey set up; the transfer code no longer works" }]);
-      await bump(c);
-      return { ok: true, fingerprint: holderKeys.fingerprint(p.x), credId: p.credId, since: holder.since };
     });
     res.json(out);
   }));
@@ -1244,11 +1334,15 @@ if (APP === "holder") {
   }
   app.post("/api/holder/nft/wallet", wrap(async (req, res) => {
     const rec = await holderNft(req);
-    // Units are what the holder owns: only a passkey-secured record names (or replaces) the wallet they go to.
-    if (nfts.model === "units" && !activeKey(rec.data)) throw new Reject(403, "Secure your assignment with a passkey first. Then you can name the wallet your units go to.");
     const w = String(req.body?.wallet || "").trim() || null;
     const cur = (await pool.query("select ledger from xrpl_nft_refs where ref = $1", [rec.data.id])).rows[0];
     const ledger = req.body?.ledger ? String(req.body.ledger) : nfts.ledgerFor(cur?.ledger);
+    // The wallet on the record's own ledger is connected in Xaman, which proves it's theirs: units
+    // are what the holder owns, and a connected wallet is replaced only with its own approval.
+    // A move to another ledger is only a request, which the issuer approves.
+    if (ledger === nfts.ledgerFor(cur?.ledger) && (nfts.model === "units" || walletOf(rec.data)))
+      throw new Reject(403, walletOf(rec.data) ? "Your wallet is connected with Xaman: use a different wallet from your assignment's page, approving it in Xaman."
+        : "Connect your wallet with Xaman: your units go to the wallet you connect.");
     if (!nfts.ledgers.includes(ledger)) throw new Reject(400, "Choose a ledger the registry issues on: " + nfts.ledgers.map((l) => nfts.LEDGER_NAME[l]).join(", ") + ".");
     const bad = await nfts.checkWallet(ledger, w);
     if (bad) throw new Reject(400, bad);
@@ -1287,7 +1381,7 @@ if (APP === "holder") {
       return res.json({ request: null });
     }
     res.json({ request: r?.request_ledger ? { ledger: r.request_ledger, wallet: r.request_wallet, at: r.requested_at } : null,
-      wallet: r?.wallet || null, ledger: nfts.ledgerFor(r?.ledger), passkey: !!activeKey(rec.data) });
+      wallet: r?.wallet || null, ledger: nfts.ledgerFor(r?.ledger), passkey: !!activeKey(rec.data), connected: walletOf(rec.data)?.address || null });
   }));
   app.post("/api/holder/nft/accept-link", wrap(async (req, res) => {
     const rec = await holderNft(req);
@@ -2067,7 +2161,7 @@ if (APP === "issuer") {
     const { id } = req.body || {};
     const out = await tx(async (c) => {
       const row = (await c.query("select * from sealed_codes where id = $1 for update", [id])).rows[0];
-      if (!row) throw new Reject(404, "There's no unused transfer code for " + id + ": the assignee has already used it.");
+      if (!row) throw new Reject(404, "There's no access code to show for " + id + ": the assignee has already opened their assignment with it.");
       const code = unseal(row.sealed);
       await c.query("update sealed_codes set revealed_at = coalesce(revealed_at, now()), revealed_by = coalesce(revealed_by, $2) where id = $1",
         [id, (await currentUser(req))?.email || "issuer"]);

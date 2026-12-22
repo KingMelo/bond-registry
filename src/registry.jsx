@@ -57,8 +57,10 @@ export const api = {
   signInPasskey: (body) => call("POST", "/api/holder/signin-passkey", body),
   holderMine: (token) => call("POST", "/api/holder/mine", { token }),
   assigneeCode: (token, id) => call("POST", "/api/holder/assignee-code", { token, id }),
-  holderKeyPrepare: (body) => call("POST", "/api/holder/key/prepare", body),
-  holderKey: (body) => call("POST", "/api/holder/key", body),
+  holderApprove: (token, challenges, what) => call("POST", "/api/holder/approve", { token, challenges, what }),
+  holderXamanCheck: (token, uuid) => call("POST", "/api/holder/xaman/check", { token, uuid }),
+  holderWalletStart: (token) => call("POST", "/api/holder/wallet/start", { token }),
+  holderWalletFinish: (token, uuid, approval) => call("POST", "/api/holder/wallet/finish", { token, uuid, ...(approval ? { approval } : {}) }),
   // Canton (pilot): status, key setup and changes, and acts signed on Canton.
   canton: (step, body) => call("POST", "/api/holder/canton/" + step, body),
   extractConfirm: (id) => call("GET", "/api/extract/" + encodeURIComponent(id)),
@@ -107,7 +109,7 @@ const byId = (list, key = "id") => new Map(list.map((x) => [x[key], x]));
 
 // `issuer` scopes the issuer console to one issuer; the holder portal leaves it out.
 // `beforeCommit`, when given, adds to each save: the holder portal uses it to get the holder's
-// passkey signatures for the acts the save makes.
+// approval for the acts the save makes (in Xaman, once a wallet is connected).
 export function useRegistry({ onNotice, issuer, beforeCommit } = {}) {
   const [reg, setReg] = useState([]);
   const [bonds, setBonds] = useState([]);
@@ -168,20 +170,17 @@ export function useRegistry({ onNotice, issuer, beforeCommit } = {}) {
       const { version, revs } = await call("POST", "/api/commit", { ...body, ...(extra || {}) });
       // Carry the server's new revisions forward. A record that was edited again while
       // this save was in flight keeps the newer edit, which then saves with the new revision.
-      const settle = (sent, rev, map, current) => {
-        const saved = { ...sent, rev };
-        map.set(sent.id, saved);
-        return current === sent ? saved : { ...current, rev };
-      };
-      const sentReg = new Map(changedReg.map((a) => [a.id, a]));
-      const sentBonds = new Map(changedBonds.map((x) => [x.id, x]));
-      const settleAll = (list, sent, got, map) =>
-        list.map((x) => sent.has(x.id) ? settle(sent.get(x.id), got[x.id], map, x) : x);
-      latest.current = { ...latest.current,
-        reg: settleAll(latest.current.reg, sentReg, revs.reg, s.reg),
-        bonds: settleAll(latest.current.bonds, sentBonds, revs.bonds, s.bonds) };
-      setReg((cur) => settleAll(cur, sentReg, revs.reg, s.reg));
-      setBonds((cur) => settleAll(cur, sentBonds, revs.bonds, s.bonds));
+      // Each saved copy is made once, here: the state updates below reuse the same objects, so
+      // the confirmed copy and the one on screen stay identical (and nothing is sent twice).
+      const savedOf = (list, got, map) => new Map(list.map((x) => { const v = { ...x, rev: got[x.id] }; map.set(x.id, v); return [x.id, [x, v]]; }));
+      const savedReg = savedOf(changedReg, revs.reg, s.reg), savedBonds = savedOf(changedBonds, revs.bonds, s.bonds);
+      const settleAll = (list, saved) => list.map((x) => {
+        const hit = saved.get(x.id);
+        return !hit ? x : x === hit[0] ? hit[1] : { ...x, rev: hit[1].rev };
+      });
+      latest.current = { ...latest.current, reg: settleAll(latest.current.reg, savedReg), bonds: settleAll(latest.current.bonds, savedBonds) };
+      setReg((cur) => settleAll(cur, savedReg));
+      setBonds((cur) => settleAll(cur, savedBonds));
       newEvents.forEach((e) => s.events.add(e.eid));
       s.version = version;
       refetch.current = true;
