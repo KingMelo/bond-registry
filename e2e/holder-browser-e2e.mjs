@@ -105,7 +105,7 @@ await page.getByRole("heading", { name: "Review this assignment" }).waitFor({ ti
     await btn.click();
     await page.waitForTimeout(150);
   }
-  ok(titles.length === 7 && !(await page.getByRole("dialog").count()), "the tour walks through 7 tips and closes (" + titles.join(" / ") + ")");
+  ok(titles.length === 6 && !titles.some((t) => /days/.test(t)) && !(await page.getByRole("dialog").count()), "the tour walks through 6 tips, none about a deadline, and closes (" + titles.join(" / ") + ")");
   ok(await page.evaluate(() => localStorage.getItem("assignee-tour-seen")) === "1", "the device remembers the tour was seen");
 }
 ok(!(await page.getByRole("heading", { name: "Your access code" }).count()), "no personal code: the passkey is the key");

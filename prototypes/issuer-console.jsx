@@ -250,6 +250,54 @@ function NftPanel({ issuerId, a, nfts, ledger, flash }) {
   );
 }
 
+/** The mailing came back, or was never delivered: roll it back, correct the address, then mail it again. */
+function MailingReturned({ a, issuerId, reload, flash }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("returned");
+  const [on, setOn] = useState(new Date().toISOString().slice(0, 10));
+  const [address, setAddress] = useState(a.address || "");
+  const [contact, setContact] = useState(a.contact || "");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!open) return (
+    <div className="mt-5" data-testid="mailing-returned">
+      <TextBtn onClick={() => { setAddress(a.address || ""); setContact(a.contact || ""); setOpen(true); }}>The mailing came back or wasn't delivered</TextBtn>
+    </div>
+  );
+  return (
+    <div className="mt-5" data-testid="mailing-returned">
+      <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 8 }}>Mailing came back</div>
+      <Note>
+        The mailing{a.instrumentMail || a.passkeyMail ? " (tracking " + (a.instrumentMail || a.passkeyMail) + ")" : ""} is kept on the record as returned, and
+        {" " + a.id} waits for a new one. Correct the address if needed, print the packet again and record the new mailing; the
+        response period starts over from its date. The transfer code and link stay the same.
+      </Note>
+      <div className="mt-3 flex gap-5 flex-wrap" style={{ fontSize: 14, color: T.ink }}>
+        {[["returned", "Returned to sender"], ["undelivered", "Not delivered (lost, refused or unclaimed)"]].map(([k, l]) => (
+          <label key={k} className="flex items-center gap-2" style={{ cursor: "pointer" }}>
+            <input type="radio" name={"mr-" + a.id} checked={reason === k} onChange={() => setReason(k)} />{l}
+          </label>))}
+      </div>
+      <div className="mt-3">
+        <Field label="Date it came back, or was reported undelivered" type="date" value={on} onChange={setOn} />
+        <Field label="Attention of" value={contact} onChange={setContact} />
+        <Area label="Mailing address for the next mailing" value={address} onChange={setAddress} rows={3} />
+        <Field label="Note (optional)" value={note} onChange={setNote} placeholder="e.g. Moved, left no forwarding address" />
+        <div className="flex gap-3">
+          <Button disabled={busy || !on || !address.trim()} onClick={async () => {
+            setBusy(true);
+            try { await api.mailingReturned(issuerId, a.id, { reason, returnedOn: on, address: address.trim(), contact: contact.trim(), note: note.trim() }); await reload(); }
+            catch (e) { setBusy(false); return flash(e.message); }
+            setBusy(false); setOpen(false);
+            flash("Mailing rolled back. Print the packet again and record the new mailing.");
+          }}>{busy ? "Saving…" : "Roll back the mailing"}</Button>
+          <Button variant="quiet" onClick={() => setOpen(false)}>Cancel</Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** A record's own link on the assignee portal: random, so nobody reaches its sign-in by guessing a record number. */
 function RecordLink({ issuerId, id, links, setLinks, flash }) {
   const link = links[id];
@@ -1297,6 +1345,9 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
               ["Parent", a.parent ? a.parent + (a.origin === "Replacement" ? " (replaced)" : "") : "Issuer-originated"],
               ["Amount", usd(a.units)],
               a.issuedUnits !== a.units && ["Issued at", usd(a.issuedUnits)],
+              ...(a.returnedMailings || []).map((r, i) => ["Mailing " + (i + 1) + " came back",
+                (r.instrumentMail || r.passkeyMail ? "Tracking " + (r.instrumentMail || r.passkeyMail) + " · " : "") + "sent " + (r.mailedOn || "—") + " · "
+                + (r.reason === "undelivered" ? "not delivered" : "returned to sender") + " " + r.returnedOn + (r.note ? " · " + r.note : "")]),
               pending.length > 0 && ["Pending transfers", pending.length + " · " + usd(pending.reduce((t, c) => t + c.units, 0))],
               ["Created", a.created],
               a.status === "Issued" && !a.noResponseAsOf && ["Response due", responseDeadline(a, responseDays)
@@ -1430,6 +1481,10 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                     : "Only the assignee can unlock it, with their passkey. The issuer can't."}
                 </div>
               </div>
+            )}
+
+            {a.status === "Issued" && (a.deliveryRef || a.instrumentMail || a.passkeyMail) && !a.receiptRef && !a.receivedOn && (
+              <MailingReturned a={a} issuerId={issuerId} reload={reload} flash={flash} />
             )}
 
             {mailingMissing(a) && (

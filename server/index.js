@@ -62,7 +62,7 @@ const SECRET_KEYS = ["passkey", "credLocked", "hasPasskey", "attempts", "chain",
   // A pledge's lender's passkey, and whether they've claimed it (shown, never taken from a page).
   "lender", "pledgeClaimed"];
 // Contact details and mail numbers stay out of the public holder portal.
-const HOLDER_HIDDEN = ["address", "instrumentMail", "passkeyMail", "receiptMail", "requestedContact"];
+const HOLDER_HIDDEN = ["address", "instrumentMail", "passkeyMail", "receiptMail", "requestedContact", "returnedMailings"];
 // Issuer codes that would be confusing or are kept for the platform.
 const RESERVED_CODES = ["ADMIN", "TEST", "DEMO", "NULL", "ROOT", "SYSTEM"];
 // Issuers whose records the public registry shows. A suspended issuer's history stays verifiable.
@@ -811,6 +811,8 @@ if (APP === "holder") {
       // The record of no authenticated response, and of who cancelled, are the server's alone.
       if (before?.noResponseAsOf) a.noResponseAsOf = before.noResponseAsOf; else delete a.noResponseAsOf;
       if (before?.cancelledBy) a.cancelledBy = before.cancelledBy; else delete a.cancelledBy;
+      // Returned mailings are the server's record, added to only by the returned-mailing action.
+      if (before?.returnedMailings) a.returnedMailings = before.returnedMailings; else delete a.returnedMailings;
       // A replacement proposal is the issuer's; the assignee only answers it.
       if (before?.replacement) a.replacement = before.replacement; else delete a.replacement;
       for (const k of ["replacementAnsweredOn", "unlockedOn", "unlockedBy", "releasedOn"]) if (before?.[k] !== undefined) a[k] = before[k]; else delete a[k];
@@ -1112,6 +1114,17 @@ if (APP === "holder") {
 
   // The assignor's view of their new assignee's transfer code, to deliver with the signed
   // instrument: available until the assignee uses it.
+  // An assignor's own assign-out: its mailing came back.
+  app.post("/api/holder/mailing-returned", wrap(async (req, res) => {
+    const session = needSession(req.body?.token);
+    const id = String(req.body?.id || "");
+    const bond = await tx((c) => returnMailing(c, id, req.body || {}, "ASSIGNOR", (d) => {
+      if (d.origin !== "AssignOut" || d.parent !== session.id) throw new Reject(403, "That isn't one of your assign-outs.");
+    }));
+    if (nfts.enabled) nfts.syncBond(bond).catch((e) => console.error("NFTs: syncing", bond, "-", e.message));
+    res.json({ ok: true });
+  }));
+
   app.post("/api/holder/assignee-code", wrap(async (req, res) => {
     const session = needSession(req.body?.token);
     const id = String(req.body?.id || "");
@@ -1855,6 +1868,7 @@ if (APP === "issuer") {
         n.deliveredAt = before?.data?.deliveredAt
           || (n.deliveryRef && firstMailing ? new Date(Date.parse(a.mailedOn)).toISOString() : null);
         n.noResponseAsOf = before?.data?.noResponseAsOf || null; // the server's record, never a page's
+        n.returnedMailings = before?.data?.returnedMailings || []; // only the returned-mailing action adds to it
         n.cancelledBy = before?.data?.cancelledBy || (n.status === "Cancelled" && before?.data && before.data.status !== "Cancelled" ? "issuer" : null);
         // A receipt the assignee recorded first: check its tracking number against this mailing.
         if (before?.data?.receiptMail && (n.instrumentMail || n.passkeyMail)) n.receiptMatches = mailMatches(n, before.data.receiptMail);
@@ -1916,6 +1930,48 @@ if (APP === "issuer") {
     // A transfer code: the issuer can review it until the holder uses it.
     await pool.query(`insert into sealed_codes (id, sealed) values ($1, $2)
       on conflict (id) do update set sealed = excluded.sealed, created_at = now(), revealed_at = null, revealed_by = null`, [id, seal(passkey)]);
+    res.json({ ok: true });
+  }));
+
+  // A mailing that came back (returned to sender, or never delivered): it moves into the record's list of
+  // returned mailings, the address can be corrected, and the record waits for a new mailing, whose date
+  // restarts the response period. Only before the assignee has recorded a delivery receipt or answered.
+  async function returnMailing(c, id, body, actor, check) {
+    const row = (await c.query("select bond, data from assignments where id = $1 for update", [id])).rows[0];
+    if (!row) throw new Reject(404, "No such record.");
+    const a = row.data;
+    if (check) check(a);
+    if (!(a.instrumentMail || a.passkeyMail || a.deliveryRef)) throw new Reject(409, "No mailing of " + id + " is recorded, so there's nothing to mark as returned.");
+    if (a.status !== "Issued") throw new Reject(409, id + " has already been answered; its mailing reached the assignee.");
+    if (a.receiptRef || a.receivedOn) throw new Reject(409, "The assignee recorded a delivery receipt for " + id + ", so its mailing arrived.");
+    const why = body.reason === "undelivered" ? "undelivered" : "returned";
+    const t = Date.parse(body.returnedOn || "");
+    if (!t || t > Date.now()) throw new Reject(400, "Enter the date it came back, or was reported undelivered (not a future date).");
+    const address = String(body.address ?? a.address ?? "").trim();
+    if (!address) throw new Reject(400, "Enter the address to mail it to next.");
+    const contact = String(body.contact ?? a.contact ?? "").trim();
+    const entry = { instrumentMail: a.instrumentMail || null, passkeyMail: a.passkeyMail || null, mailedOn: a.mailedOn || null,
+      mailingDoc: a.mailingDoc || null, deliveryRef: a.deliveryRef || null, sentTo: a.address || null,
+      reason: why, returnedOn: new Date(t).toISOString().slice(0, 10), note: String(body.note || "").trim().slice(0, 500) || null, recordedBy: actor };
+    const next = { ...a, returnedMailings: [...(a.returnedMailings || []), entry], address, contact,
+      instrumentMail: null, passkeyMail: null, mailedOn: null, mailingDoc: null, mailingFile: null, deliveryRef: null,
+      deliveredAt: null, noResponseAsOf: null, receiptMatches: null };
+    // An assign-out's instrument comes from its assignor: only the code's mailing is redone by them.
+    await c.query("update assignments set rev = rev + 1, data = $2 where id = $1", [id, next]);
+    const tracking = entry.instrumentMail || entry.passkeyMail;
+    await c.query("insert into events (eid, bond, assignment, data) values ($1, $2, $3, $4)", [crypto.randomUUID(), row.bond, id,
+      { bond: row.bond, id, t: stampNow(), ev: "MailingReturned", actor,
+        ref: (tracking ? "tracking " + tracking + ", " : "") + "sent " + (entry.mailedOn || "?") + ", " + why + " " + entry.returnedOn
+          + (address !== (a.address || "").trim() ? "; new address on record" : "") }]);
+    if (nfts.enabled) await nfts.requestSync(c, row.bond);
+    await bump(c);
+    return row.bond;
+  }
+  app.post("/api/issuer/record/mailing-returned", wrap(async (req, res) => {
+    const m = await recordAccess(req);
+    if (m.status !== "approved") throw new Reject(403, "This issuer can't change anything right now.");
+    const bond = await tx((c) => returnMailing(c, String(req.body?.id || ""), req.body || {}, "ISSUER"));
+    if (nfts.enabled) nfts.syncBond(bond).catch((e) => console.error("NFTs: syncing", bond, "-", e.message));
     res.json({ ok: true });
   }));
 

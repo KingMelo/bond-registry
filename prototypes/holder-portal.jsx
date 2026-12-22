@@ -4,7 +4,7 @@ import { nextChildId } from "../src/registry.jsx";
 import { CantonSetup, CantonKeys, CantonAsk, CantonRecord, signWaiting } from "./canton-keys-ui.jsx";
 import { printPacket, packetToken } from "../src/print-packet.js";
 import { openExtract } from "../src/registry.jsx";
-import { useRegistry, api, today, stamp, newEid, Loading, parseUnits, dollars, shortHash, responseDeadline } from "../src/registry.jsx";
+import { useRegistry, api, today, stamp, newEid, Loading, parseUnits, dollars, shortHash } from "../src/registry.jsx";
 
 /* ================================================================
    Bond Interest Registry — holder portal
@@ -523,6 +523,45 @@ function HolderUnits({ rec, nfts, ledger, token, flash }) {
   );
 }
 
+/** An assign-out's mailing came back, or was never delivered: roll it back with the address to use next. */
+function MailingBack({ rec, onSave }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("returned");
+  const [on, setOn] = useState(new Date().toISOString().slice(0, 10));
+  const [address, setAddress] = useState("");
+  const [note, setNote] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const linkCss = { fontSize: 13, color: T.inkSoft, background: "none", border: "none", textDecoration: "underline", cursor: "pointer", padding: 0 };
+  if (!open) return <div className="mt-2"><button style={linkCss} onClick={() => setOpen(true)}>The mailing came back or wasn't delivered</button></div>;
+  return (
+    <div className="mt-3" data-testid="mailing-back">
+      <div style={{ fontSize: 13, color: T.ink, lineHeight: 1.55, marginBottom: 8 }}>
+        The mailing stays on the record as returned and you can mail it again: print the packet with the new address and record the new mailing.
+        The transfer code stays the same.
+      </div>
+      <div className="flex gap-4 flex-wrap mb-2" style={{ fontSize: 14, color: T.ink }}>
+        {[["returned", "Returned to sender"], ["undelivered", "Not delivered"]].map(([k, l]) => (
+          <label key={k} className="flex items-center gap-2" style={{ cursor: "pointer" }}>
+            <input type="radio" name={"mb-" + rec.id} checked={reason === k} onChange={() => setReason(k)} />{l}
+          </label>))}
+      </div>
+      <Field label="Date it came back" type="date" value={on} onChange={setOn} />
+      <Field label={"Address to mail " + rec.party + " next"} value={address} onChange={setAddress} placeholder="Street, city, state, ZIP" />
+      <Field label="Note (optional)" value={note} onChange={setNote} />
+      {err && <p style={{ color: T.red, fontSize: 13, margin: "0 0 8px" }}>{err}</p>}
+      <div className="flex gap-3">
+        <Button disabled={busy || !on || !address.trim()} onClick={async () => {
+          setBusy(true); setErr("");
+          try { await onSave({ reason, returnedOn: on, address: address.trim(), note: note.trim() }); setOpen(false); }
+          catch (e) { setErr(e.message); } finally { setBusy(false); }
+        }}>{busy ? "Saving…" : "Roll back the mailing"}</Button>
+        <Button variant="quiet" onClick={() => setOpen(false)}>Cancel</Button>
+      </div>
+    </div>
+  );
+}
+
 const WALLET_SAY = { xrpl: { label: "XRP wallet", ph: "r…" }, stellar: { label: "Stellar wallet", ph: "G…" } };
 
 function HolderNft({ rec, nfts, ledger, token, flash }) {
@@ -897,9 +936,6 @@ export default function HolderPortal() {
       body: "This is what the register records for you, and its share of the bond. Check it against the signed instrument in your mailing." },
     { target: "details", title: "The details on record",
       body: "Who assigned it and to whom, the date, the UCC-3 and the certified mailing. The document hash is the signed instrument's fingerprint; the Verify tab checks your copy against it." },
-    { target: "deadline", title: "Your " + responseDays + " days",
-      body: (responseDeadline(rec, responseDays) ? "Accept or reject by " + responseDeadline(rec, responseDays) + ". " : "You have " + responseDays + " days from the date it was sent to accept or reject. ")
-        + "If there's no authenticated response by then, the register records only that it was offered and not answered." },
     { target: "receipt", title: "Record your delivery receipt",
       body: "Choose Edit, enter the certified mail number, the date you received the mailing, and attach the receipt. Confirm with your passkey; it's recorded on the register." },
     { target: "accept", title: "Accept",
@@ -933,6 +969,8 @@ export default function HolderPortal() {
   const [childCode, setChildCode] = useState(null); // { code } | { error } | null while waiting
   // The same, from the list of assign-outs: for when the assignor left that screen before it showed.
   const [listCodes, setListCodes] = useState({});
+  // A new address given when a mailing came back: the portal never shows addresses, so the reprint takes it from here.
+  const [newAddress, setNewAddress] = useState({});
   // The mailing packet for an assign-out this assignee made: one letter with everything, the code included.
   function printFor(c, code, link) {
     try {
@@ -1401,13 +1439,8 @@ export default function HolderPortal() {
         {inHolder && view === "claim" && open && (
           <div>
             <h1 style={{ fontFamily: serif, fontSize: 27, color: T.ink, lineHeight: 1.25 }}>Review this assignment</h1>
-            <p data-tour="deadline" style={{ color: T.inkSoft, fontSize: 15, lineHeight: 1.6, margin: "10px 0 20px", maxWidth: "62ch" }}>
-              {open.noResponseAsOf
-                ? "No authenticated response was recorded within " + responseDays + " days of the mailing; the register noted that on " + open.noResponseAsOf + ". You can still accept or reject. "
-                : responseDeadline(open, responseDays)
-                ? "Respond by " + responseDeadline(open, responseDays) + ". If no authenticated response is recorded by then, the register notes only that it was offered and not answered. "
-                : "You have " + responseDays + " days from the date it's sent to respond. "}
-              You can accept it, or reject it with a reason. Either way it's recorded with your signature.
+            <p style={{ color: T.inkSoft, fontSize: 15, lineHeight: 1.6, margin: "10px 0 20px", maxWidth: "62ch" }}>
+              You can accept it, or reject it with a reason; a response isn't required. Either way it's recorded with your signature.
             </p>
 
             <div data-tour="amount" className="mb-5 px-3 py-4" style={{ border: "2px solid " + T.ink, borderRadius: 2, background: T.white }}>
@@ -1686,10 +1719,10 @@ export default function HolderPortal() {
                   <div className="mt-3">
                     {listCodes[c.id]?.code ? (
                       <div>
-                        <div style={{ fontSize: 12, color: T.inkSoft, marginBottom: 4 }}>{c.party}'s transfer code: seal it and send it with your signed instrument. It works once.</div>
+                        <div style={{ fontSize: 12, color: T.inkSoft, marginBottom: 4 }}>{c.party}'s transfer code: it's printed on the mailing packet you send with your signed instrument. It works once.</div>
                         <div className="px-3 py-2 text-center" style={{ border: "2px solid " + T.ink, borderRadius: 2, fontSize: 20, letterSpacing: "0.08em",
                           color: T.ink, fontVariantNumeric: "tabular-nums", userSelect: "all" }}>{listCodes[c.id].code}</div>
-                        <div className="mt-2"><Button variant="quiet" onClick={() => printFor(c, listCodes[c.id].code, listCodes[c.id].link)}>Print mailing packet</Button></div>
+                        <div className="mt-2"><Button variant="quiet" onClick={() => printFor(newAddress[c.id] ? { ...c, address: newAddress[c.id] } : c, listCodes[c.id].code, listCodes[c.id].link)}>Print mailing packet</Button></div>
                       </div>
                     ) : listCodes[c.id]?.error ? (
                       <div style={{ fontSize: 12, color: T.inkSoft, lineHeight: 1.5 }}>{listCodes[c.id].error}</div>
@@ -1699,6 +1732,10 @@ export default function HolderPortal() {
                   </div>
                 )}
                 {(c.status === "Issued" || c.deliveryRef) && <MailingRow rec={c} onSave={(f) => recordMailingOf(c, f)} onAttach={(f) => attachReceiptOf(c, f)} />}
+                {c.status === "Issued" && c.deliveryRef && !c.receiptRef && (
+                  <MailingBack rec={c} onSave={async (f) => { await api.holderMailingReturned(session.current?.token, c.id, f); setNewAddress((m) => ({ ...m, [c.id]: f.address })); await reload().catch(() => {});
+                    flash("Mailing rolled back. Print the packet again with the new address and record the new mailing."); }} />
+                )}
                 {c.receiptRef && (
                   <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 8 }}>{c.party} recorded receipt{c.receivedOn ? " " + c.receivedOn : ""}{c.receiptMatches === false ? " · tracking number differs from your mailing" : c.receiptMatches ? " · tracking number matches ✓" : ""}</div>
                 )}
