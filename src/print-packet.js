@@ -33,12 +33,13 @@ const longDate = (d = new Date()) => d.toLocaleDateString("en-US", { month: "lon
  * bond:  the bond record (title, total), for the proportion
  * from:  who is sending it (the issuer for its own assignments, the assignor for an assign-out)
  * issuer: the issuer's name, for questions
+ * sentBy: who is sending it on the sender's behalf, e.g. "Jane Doe for Acme Trust" (defaults to from)
  * link:  the record's link token (from the registry), for its own page and the QR code
  * site:  the assignee portal's base URL
  * days:  the response period
  * token: the bond's token on the ledger, if it has one: { ledger, tokenId, url }
  */
-export function packetHtml({ rec, code, link, bond, from, issuer, site = ASSIGNEE_SITE, days = 30, qr = "", token = null }) {
+export function packetHtml({ rec, code, link, bond, from, issuer, sentBy, site = ASSIGNEE_SITE, days = 30, qr = "", token = null }) {
   const units = Math.floor(Number(rec.units || 0) / 100);
   const portal = site + "/assignee";
   const own = link ? assigneeLink(site, link) : portal;
@@ -115,15 +116,18 @@ export function packetHtml({ rec, code, link, bond, from, issuer, site = ASSIGNE
     <table class="keep">
       <tr><th>For your records:</th><td>Certified mail number</td><td class="blank"></td><td>Date received</td><td class="blank short"></td></tr>
     </table>
-    <footer>${esc(rec.id)} · Sent by ${esc(from)} · Questions: ${esc(issuer)}</footer>
+    <footer>${esc(rec.id)} · Sent by ${esc(sentBy || from)} · Questions: ${esc(issuer)}</footer>
   </section>`;
 
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(rec.id)} · Mailing packet</title>
 <style>
-  @page { size: letter; margin: 0.35in 0.5in; }
+  /* No page margin, so the browser has nowhere to print its own header and footer (the page address,
+     date and title); the sheet's margins are the page's padding, with our footer pinned to its foot. */
+  @page { size: letter; margin: 0; }
   * { box-sizing: border-box; }
   body { font-family: Georgia, "Times New Roman", serif; color: #1B1F24; font-size: 9pt; line-height: 1.24; margin: 0; }
   .page { page-break-after: always; break-after: page; position: relative; }
+  @media print { .page { height: 10.96in; overflow: hidden; padding: 0.35in 0.5in 0.3in; display: flex; flex-direction: column; } footer { margin-top: auto !important; } }
   .page:last-child { page-break-after: auto; break-after: auto; }
   header { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1.5px solid #1B1F24; padding-bottom: 4px; margin-bottom: 8px; }
   .brand { font-size: 14pt; letter-spacing: 0.02em; }

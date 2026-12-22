@@ -533,6 +533,11 @@ export default function IssuerApp() {
       {issuer && issuer.status !== "approved" && <span> · {STATUS_LABEL[issuer.status].toLowerCase()}</span>}
       <span style={{ display: "block" }}>
         {me.user.name}
+        {" "}<TextLink onClick={async () => {
+          const name = window.prompt("Your name as it appears on mailing packets (\"Sent by <name> for " + (issuer?.legalName || "the issuer") + "\"):", me.user.name);
+          if (name == null || name.trim() === me.user.name) return;
+          try { await api.setName(name); await loadMe(); } catch (e) { window.alert(e.message); }
+        }}><span style={{ fontSize: 12 }} data-testid="edit-name">(edit)</span></TextLink>
         {me.issuers.length > 1 && (
           <>
             {" · "}

@@ -1750,6 +1750,15 @@ if (APP === "issuer") {
     res.json(await completeWallet(req, res, r, r.address));
   }));
 
+  // The signed-in person's name, as it appears on mailing packets ("Sent by <name> for <issuer>") and in history.
+  app.post("/api/auth/name", wrap(async (req, res) => {
+    const u = await needUser(req);
+    const name = String(req.body?.name || "").replace(/\s+/g, " ").trim();
+    if (name.length < 2 || name.length > 120) throw new Reject(400, "Enter your name as it should appear on mailings (2 to 120 characters).");
+    await pool.query("update users set name = $2 where id = $1", [u.id, name]);
+    res.json({ ok: true, name });
+  }));
+
   app.get("/api/auth/wallets", wrap(async (req, res) => {
     const u = await needUser(req);
     const w = await pool.query("select id, network, address, kyc_approved, added_at from user_wallets where user_id = $1 and removed_at is null order by added_at", [u.id]);
@@ -1793,7 +1802,7 @@ if (APP === "issuer") {
     const v = await version(pool);
     if (req.query.since && Number(req.query.since) === v) return res.json({ version: v, unchanged: true });
     const state = await readState("b.issuer_id = $1", [m.id]);
-    res.json({ version: v, ...state, issuer: { id: m.id, code: m.code, legalName: m.legal_name, status: m.status, role: m.role, trusted: m.trusted } });
+    res.json({ version: v, ...state, issuer: { id: m.id, code: m.code, legalName: m.legal_name, status: m.status, role: m.role, trusted: m.trusted, signedInAs: m.user.name } });
   }));
 
   app.post("/api/commit", wrap(async (req, res) => {

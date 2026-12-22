@@ -70,6 +70,7 @@ export const api = {
   signup: (body) => call("POST", "/api/auth/signup", body),
   login: (email, password) => call("POST", "/api/auth/login", { email, password }),
   logout: () => call("POST", "/api/auth/logout"),
+  setName: (name) => call("POST", "/api/auth/name", { name }),
   forgot: (email) => call("POST", "/api/auth/forgot", { email }),
   resetPassword: (token, password) => call("POST", "/api/auth/reset", { token, password }),
   createIssuer: (legalName, issuerCode) => call("POST", "/api/issuers", { legalName, issuerCode }),

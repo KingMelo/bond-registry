@@ -112,6 +112,14 @@ ok(html.includes("10,000 units") && html.includes("000A28486CA45C39D630FCFB23641
   "it explains the units on the XRP Ledger: how many, the token, and how to take them into a wallet");
 const plain = packetHtml({ rec: (await st()).reg[0], code: CODE, link: token, bond: (await st()).bonds[0], from: "Penson Trust", issuer: "Penson Trust", site: H });
 ok(!/units on the/.test(plain), "without tokens switched on, the letter leaves the units out");
+await call(I, "POST", "/api/auth/name", { name: "  King-Joseph:   Penson II " });
+ok((await call(I, "GET", "/api/auth/me")).user.name === "King-Joseph: Penson II", "you can set your name as it appears on mailings");
+await call(I, "POST", "/api/auth/name", { name: "Owner" });
+const me = (await st()).issuer;
+ok(me.signedInAs === "Owner", "the console knows who is signed in, for the packet's Sent by line");
+const signed = packetHtml({ rec: (await st()).reg[0], code: CODE, link: token, bond: (await st()).bonds[0], from: "Penson Trust", sentBy: me.signedInAs + " for Penson Trust", issuer: "Penson Trust", site: H });
+ok(/<footer>[^<]*Sent by Owner for Penson Trust/.test(signed) && /Penson Trust has assigned you/.test(signed), "the footer names the person sending it for the issuer; the issuer stays the assignor");
+ok(/@page \{ size: letter; margin: 0; \}/.test(signed), "no page margin, so the browser prints no about:blank header or footer");
 await browser.close();
 console.log(fails ? fails + " FAILED" : "ALL PASSED");
 process.exit(fails ? 1 : 0);
