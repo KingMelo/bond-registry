@@ -1122,7 +1122,7 @@ if (APP === "holder") {
         const row = (await c.query("select * from sealed_codes where id = $1 for update", [id])).rows[0];
         if (!row) throw new Reject(claimed(d) ? 409 : 404, claimed(d) ? "Your lender has claimed the pledge; their code no longer exists." : "Not saved yet.");
         await c.query("update sealed_codes set revealed_at = coalesce(revealed_at, now()), revealed_by = coalesce(revealed_by, 'assignee') where id = $1", [id]);
-        return { code: unseal(row.sealed) };
+        return { code: unseal(row.sealed), link: await linkOf(c, id) };
       }
       const d = (await c.query("select data from assignments where id = $1", [id])).rows[0]?.data;
       if (!d) throw new Reject(404, "Not saved yet.");

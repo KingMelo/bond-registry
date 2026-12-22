@@ -247,8 +247,15 @@ await hsave(s1.token, phone, { reg: [unlocked(await hrec(a1.id))] });
 e = await tryCall(H, "POST", "/api/holder/signin", { id: LID, passkey: lenderCode }).then((r) => r);
 ok(!e?.ok, "withdrawn before it was claimed: the lender's code no longer opens anything (" + (e?.code || e?.status) + ")");
 await hsave(s1.token, phone, { reg: [{ ...(await hrec(a1.id)), status: "Locked", lockKind: "pledge", lockReason: "Pledged", lockedOn: "now", pledgeTo: "First Bank, N.A." }] });
-const bankCode = (await call(H, "POST", "/api/holder/assignee-code", { token: s1.token, id: LID })).code;
+const { code: bankCode, link: bankLink } = await call(H, "POST", "/api/holder/assignee-code", { token: s1.token, id: LID });
 ok(bankCode !== lenderCode, "a new pledge gets a new code");
+ok(/^[a-z2-9]{20}$/.test(bankLink || "") && !bankLink.includes(a1.id.toLowerCase()), "the lender gets a random link of their own, not the record number (" + bankLink + ")");
+{
+  const r = await call(H, "POST", "/api/holder/start", { link: bankLink });
+  ok(r.mode === "code" && r.id === LID, "the lender's link opens the pledge's claim, asking for the code");
+  const r2 = await call(H, "POST", "/api/holder/start", { link: "b".repeat(20) });
+  ok(r2.mode === "none", "a made-up link opens nothing");
+}
 const bank = newDevice();
 const sb = await signIn(LID, bankCode, bank);
 ok(sb.ok && !!sb.since, "the lender claims the pledge with it and sets up their own passkey");

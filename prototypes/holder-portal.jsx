@@ -1228,7 +1228,7 @@ export default function HolderPortal() {
   }
   // The lender's one-time code, for the assignee to give them: shown until the lender uses it.
   async function loadLenderCode(id, tries = 0) {
-    try { const r = await api.assigneeCode(session.current?.token, id + "~P"); setLenderCode({ code: r.code }); }
+    try { const r = await api.assigneeCode(session.current?.token, id + "~P"); setLenderCode({ code: r.code, link: r.link }); }
     catch (e) {
       if (e.status === 404 && tries > 0) return setTimeout(() => loadLenderCode(id, tries - 1), 1000);
       setLenderCode({ error: e.message });
@@ -1545,7 +1545,7 @@ export default function HolderPortal() {
                     {lenderCode?.code ? (
                       <>
                         Give {open.pledgeTo} this code with your pledge agreement. They open{" "}
-                        <span style={{ fontFamily: mono }}>{(typeof window !== "undefined" ? window.location.origin : "") + "/assignee?id=" + open.id + "~P"}</span>{" "}
+                        <span style={{ fontFamily: mono }}>{(typeof window !== "undefined" ? window.location.origin : "") + "/assignee/" + (lenderCode.link || "")}</span>{" "}
                         and claim the pledge with it, on their own device.
                         <div data-testid="lender-code" style={{ fontFamily: mono, fontSize: 18, letterSpacing: 1, margin: "8px 0" }}>{lenderCode.code}</div>
                       </>
