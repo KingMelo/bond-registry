@@ -8,12 +8,11 @@ export const ASSIGNEE_SITE = (import.meta.env?.VITE_ASSIGNEE_SITE || "https://re
 import QRCode from "qrcode";
 
 /**
- * An assignment's own link on the assignee portal. With the transfer code it opens the assignment
- * straight away, once, until the assignee sets up their passkey (the code rides in the #fragment,
- * which browsers never send to a server); without it, the same link asks for that passkey.
+ * An assignment's own link on the assignee portal: /assignee/<token>, a random token the registry
+ * made for it (never the record number, so it can't be guessed). It opens that assignment's
+ * sign-in: the transfer code from the sealed page the first time, the passkey after.
  */
-export const assigneeLink = (site, id, code) => site.replace(/\/+$/, "") + "/assignee/" + encodeURIComponent(id)
-  + (code ? "#k=" + String(code).toUpperCase().replace(/[^A-Z0-9]/g, "") : "");
+export const assigneeLink = (site, token) => site.replace(/\/+$/, "") + "/assignee/" + encodeURIComponent(token);
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
 const money = (cents) => "$" + (Number(cents || 0) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -25,12 +24,13 @@ const longDate = (d = new Date()) => d.toLocaleDateString("en-US", { month: "lon
  * bond:  the bond record (title, total), for the proportion
  * from:  who is sending it (the issuer for its own assignments, the assignor for an assign-out)
  * issuer: the issuer's name, for questions
+ * link:  the record's link token (from the registry), for its own page and the QR code
  * site:  the assignee portal's base URL
  * days:  the response period
  */
-export function packetHtml({ rec, code, bond, from, issuer, site = ASSIGNEE_SITE, days = 30, qr = "", codeQr = "" }) {
+export function packetHtml({ rec, code, link, bond, from, issuer, site = ASSIGNEE_SITE, days = 30, qr = "" }) {
   const portal = site + "/assignee";
-  const own = assigneeLink(site, rec.id);
+  const own = link ? assigneeLink(site, link) : portal;
   const share = bond?.total ? ((Number(rec.units) / Number(bond.total)) * 100).toFixed(6) + "%" : "—";
   const rows = [
     ["Assignment ID", rec.id],
@@ -45,7 +45,8 @@ export function packetHtml({ rec, code, bond, from, issuer, site = ASSIGNEE_SITE
     rec.filingNumber ? ["UCC-3 filing number", rec.filingNumber] : null,
   ].filter(Boolean);
   const steps = [
-    `Open the sealed envelope marked <b>Transfer code</b> and scan its code with your phone's camera. It opens your assignment's own page, once.`,
+    `Scan the code at the top right with your phone's camera, or go to <b>${esc(own)}</b>: your assignment's own page.`,
+    `Open the sealed envelope marked <b>Transfer code</b> and enter the code it holds. It works once.`,
     `Set up your passkey straight away when asked: your phone or computer (face, fingerprint or PIN), a password manager, or a security key such as a YubiKey or Trezor. From then on it is how you sign in and approve every action. Nobody else can act for you.`,
     `Review the assignment and check the amount against the signed instrument in this mailing.`,
     `Record your delivery receipt: the certified mail number, the date you received this, and a copy of the receipt (USPS confirmation or signed return receipt).`,
@@ -84,7 +85,7 @@ export function packetHtml({ rec, code, bond, from, issuer, site = ASSIGNEE_SITE
     <ul>
       <li>Anyone can check this assignment without signing in: choose <b>Verify</b> at ${esc(portal)} and enter the assignment ID.
         You can check your copy of the instrument there too.</li>
-      <li>Your assignment's own page is <b>${esc(own)}</b> (the code at the top right). Bookmark it: once your passkey is set up, that link and your passkey are all you need.</li>
+      <li>Bookmark your assignment's page, <b>${esc(own)}</b>: once your passkey is set up, that link and your passkey are all you need.</li>
       <li>Keep the transfer code private. It works once; after your passkey is set up it no longer opens the assignment.</li>
       <li>Nobody can reset or replace your passkey, not even ${esc(issuer)}: it is your control of this assignment. Use one that syncs to your account or password manager, or keep your security key safe.</li>
       <li>Once it's in effect you can assign portions onward from the same page, and record the UCC-3 for each.</li>
@@ -102,14 +103,13 @@ export function packetHtml({ rec, code, bond, from, issuer, site = ASSIGNEE_SITE
     <table class="entries narrow">
       <tr><th>For</th><td>${esc(rec.party)}</td></tr>
       <tr><th>Assignment ID</th><td class="mono">${esc(rec.id)}</td></tr>
+      <tr><th>Where to use it</th><td class="mono small">${esc(own)}</td></tr>
     </table>
-    ${codeQr ? `<div class="code-qr">${codeQr}</div><div class="qr-cap center">Scan with your phone's camera to open your assignment</div>` : ""}
-    <ol>
-      <li>Scan the code above. It opens your assignment and signs you in, once.</li>
-      <li>Set up your passkey straight away. From then on the code no longer works, and your page at ${esc(own)} asks for your passkey instead.</li>
-      <li>Can't scan? Go to ${esc(own)} and enter this transfer code:</li>
-    </ol>
     <div class="code">${esc(code)}</div>
+    <ol>
+      <li>Open your assignment's page, ${esc(own)} (or scan the code on the letter), and enter this code.</li>
+      <li>Set up your passkey straight away. From then on this code no longer works, and the same page asks for your passkey.</li>
+    </ol>
     <p class="small">It works once and only for this assignment. Don't share it, photograph it or send it by email.
       Anyone holding it before you set up your passkey could claim the assignment.</p>
     <footer>${esc(rec.id)} · Transfer code page</footer>
@@ -144,7 +144,6 @@ export function packetHtml({ rec, code, bond, from, issuer, site = ASSIGNEE_SITE
   footer { margin-top: 12px; font-family: Helvetica, Arial, sans-serif; font-size: 7.5pt; color: #6B7280; border-top: 1px solid #C9CDD2; padding-top: 3px; }
   .fold { font-family: Helvetica, Arial, sans-serif; font-size: 8pt; color: #6B7280; text-align: center; border-bottom: 1px dashed #9AA0A6; padding-bottom: 4px; margin-bottom: 28px; }
   .confidential { font-family: Helvetica, Arial, sans-serif; text-transform: uppercase; letter-spacing: 0.18em; font-size: 9pt; color: #8B2A26; margin-bottom: 4px; }
-  .code-qr { width: 1.9in; height: 1.9in; margin: 22px auto 4px; } .code-qr svg { width: 100%; height: 100%; display: block; } .center { text-align: center; font-family: Helvetica, Arial, sans-serif; }
   .code { margin: 14px 0; padding: 22px 10px; border: 2.5px solid #1B1F24; text-align: center; font-family: "Courier New", monospace; font-size: 30pt; letter-spacing: 0.12em; }
   @media screen { body { background: #E8EAEC; } .page { background: #fff; max-width: 8.5in; margin: 16px auto; padding: 0.7in 0.7in 1in; box-shadow: 0 1px 4px rgba(0,0,0,.15); } }
 </style></head><body>${letter}${codePage}</body></html>`;
@@ -160,10 +159,9 @@ export function printPacket(opts) {
   if (!w) throw new Error("Your browser blocked the print window. Allow pop-ups for this site and try again.");
   w.document.write("<p style='font-family:sans-serif;padding:24px'>Preparing the mailing packet…</p>");
   const site = opts.site || ASSIGNEE_SITE;
-  Promise.all([qrSvg(assigneeLink(site, opts.rec.id)).catch(() => ""),
-    opts.code ? qrSvg(assigneeLink(site, opts.rec.id, opts.code)).catch(() => "") : ""]).then(([qr, codeQr]) => {
+  (opts.link ? qrSvg(assigneeLink(site, opts.link)).catch(() => "") : Promise.resolve("")).then((qr) => {
     w.document.open();
-    w.document.write(packetHtml({ ...opts, site, qr, codeQr }));
+    w.document.write(packetHtml({ ...opts, site, qr }));
     w.document.close();
     w.focus();
     setTimeout(() => { try { w.print(); } catch { /* the window stays open for printing by hand */ } }, 350);

@@ -1,6 +1,6 @@
-// Browser end-to-end: an assignment's own link. With the transfer code (#k=…) it signs the assignee
-// in, once, and the code leaves the address bar; after the passkey is set up the same link, without
-// the code, asks for the passkey and opens the assignment. The packet carries both links.
+// Browser end-to-end: an assignment's own link, /assignee/<random token>. It opens that assignment's
+// sign-in: the transfer code from the printout the first time, the passkey after. The record number
+// or a made-up token opens nothing. The letter carries the link; the code stays on the sealed page.
 //
 // Needs Postgres on 127.0.0.1:54329 and the apps built (npm run build). Run from the repo root:
 //   node e2e/assignee-link-e2e.mjs [screenshot-dir]
@@ -71,40 +71,42 @@ const shot = async (name) => SHOTS && page.screenshot({ path: SHOTS + "/" + name
 
 
 const { assigneeLink, packetHtml } = await import("../src/print-packet.js");
-const link = assigneeLink(H, A1, CODE);
-ok(link === H + "/assignee/" + A1 + "#k=7KQMR4XW9TPHC2NV", "the link with the code: " + link);
+const { link: token } = await call(I, "POST", "/api/issuer/record-link", { issuer: issuerId, id: A1 });
+ok(/^[a-z2-9]{20}$/.test(token), "the record's link is a random token, not its number: " + token);
+ok((await call(I, "POST", "/api/issuer/record-link", { issuer: issuerId, id: A1 })).link === token, "and it stays the same each time it's asked for");
+ok(!JSON.stringify(await call(H, "GET", "/api/state")).includes(token), "the public record list never carries the link");
+const link = assigneeLink(H, token);
 await page.goto(link);
-await page.getByRole("heading", { name: "Set up this device" }).waitFor({ timeout: 15000 });
-ok(true, "the link alone signs the assignee in and asks for the passkey set-up");
-ok(new URL(page.url()).pathname === "/assignee/" + A1 && !page.url().includes("#k="), "the code is gone from the address bar: " + page.url());
-ok(!(await page.evaluate(() => JSON.stringify(history.state) + location.href)).includes("7KQM"), "and isn't left in the page's address");
+await page.getByLabel("Transfer code").waitFor({ timeout: 15000 });
+ok(!page.url().includes(A1) && !page.url().includes("#"), "the link opens the assignment's sign-in, asking for the transfer code: " + page.url());
+await page.getByLabel("Transfer code").fill(CODE);
 await shot("1-linked");
+await page.getByRole("button", { name: "Continue" }).click();
+await page.getByRole("heading", { name: "Set up this device" }).waitFor({ timeout: 15000 });
 await page.getByRole("button", { name: "Set up device key" }).click();
 await page.getByRole("heading", { name: "Review this assignment" }).waitFor({ timeout: 20000 });
-ok(true, "passkey set up from the link");
+ok(true, "the code from the printout signs in and the passkey is set up");
 
-// The same link again, in a fresh tab: the code no longer works; the passkey opens it.
-const p2 = await ctx.newPage();
-await p2.goto(link);
-await p2.getByRole("button", { name: /passkey/i }).first().waitFor({ timeout: 15000 });
-ok(!(await p2.getByLabel("Transfer code").count()), "once the passkey is set up, the old code link asks for the passkey instead");
 await page.goto("about:blank"); // the tab with the (virtual) passkey device
-await page.goto(assigneeLink(H, A1));
+await page.goto(link);
 await page.getByRole("button", { name: "Sign in with your passkey" }).click();
 await page.getByRole("heading", { name: "Review this assignment" }).waitFor({ timeout: 20000 });
-ok(true, "the plain link and the passkey open the assignment");
+ok(true, "afterwards the same link and the passkey open the assignment");
 
-// A wrong code in a link says so, and doesn't sign in.
+// Guessing doesn't work: the record number, or a made-up token, opens nothing.
 const pw = await browser.newContext().then((c) => c.newPage());
-await pw.goto(assigneeLink(H, "PENS-0001-BD-A00009", CODE));
+await pw.goto(H + "/assignee/" + A1);
 await pw.waitForTimeout(2500);
-ok(await pw.getByText("No assignment with that ID is on the register.").count() > 0, "a link for a record that isn't there says so");
+ok(await pw.getByText("That link isn't a link to an assignment.").count() > 0 && !(await pw.getByLabel("Transfer code").count()), "the record number as a link opens nothing");
+await pw.goto(H + "/assignee/" + "a".repeat(20));
+await pw.waitForTimeout(2500);
+ok(await pw.getByText(/doesn't open any assignment/).count() > 0, "a made-up token opens nothing");
 
-// The packet: the letter's QR is the plain link; the sealed page's QR signs in once.
-const html = packetHtml({ rec: (await st()).reg[0], code: CODE, bond: (await st()).bonds[0], from: "Penson Trust", issuer: "Penson Trust", site: H, qr: "<svg/>", codeQr: "<svg id=c/>" });
+// The packet: the letter carries the link and its QR code; the code is only on the sealed page.
+const html = packetHtml({ rec: (await st()).reg[0], code: CODE, link: token, bond: (await st()).bonds[0], from: "Penson Trust", issuer: "Penson Trust", site: H, qr: "<svg/>" });
 const [letter, slip] = html.split("code-page");
-ok(letter.includes(H + "/assignee/" + A1) && !letter.includes("7KQM"), "the letter shows the assignment's page and never the code");
-ok(slip.includes("<svg id=c/>") && slip.includes(CODE), "the sealed page holds the sign-in QR and the code to type");
+ok(letter.includes(link) && letter.includes("<svg/>") && !letter.includes("7KQM"), "the letter shows the assignment's link and QR code, never the code");
+ok(slip.includes(CODE) && slip.includes(link), "the sealed page holds the transfer code and where to use it");
 await browser.close();
 console.log(fails ? fails + " FAILED" : "ALL PASSED");
 process.exit(fails ? 1 : 0);

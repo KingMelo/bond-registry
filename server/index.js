@@ -150,6 +150,10 @@ async function migrate() {
       -- Wallet requests (a Xaman request, or a Stellar or Hedera challenge): to sign in, or to
       -- connect a wallet to the signed-in user. Each is tied to the browser that asked (by a
       -- cookie) and used once.
+      -- Each record's own link on the assignee portal, /assignee/<token>: random, so nobody can
+      -- reach someone's sign-in page by guessing the next record number. Never in the public state.
+      create table if not exists record_links (
+        token text primary key, record text unique not null, created_at timestamptz not null default now());
       create table if not exists wallet_requests (
         id text primary key, xaman_uuid text not null, purpose text not null,
         user_id text references users(id) on delete cascade, address text, used_at timestamptz,
@@ -243,6 +247,7 @@ async function migrate() {
         await c.query("delete from holder_signatures where assignment = any($1) or signer = any($1)", [ids]);
         await c.query("delete from credentials where id = any($1) or id like any($2)", [ids, like]);
         await c.query("delete from sealed_codes where id = any($1)", [ids]);
+        await c.query("delete from record_links where record = any($1)", [ids]);
         await c.query("delete from extracts where record = any($1)", [ids]);
         await c.query("delete from xrpl_nft_refs where ref = any($1)", [ids]);
         await c.query("delete from canton_holders where record = any($1)", [ids]);
@@ -300,6 +305,15 @@ const hashPassword = async (pw, salt) => (await scrypt(String(pw), salt, 64)).to
 const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
 const sameHex = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
 const newId = (prefix) => prefix + "_" + crypto.randomBytes(9).toString("base64url");
+
+// A record's link token: 20 lowercase letters and digits (about 100 bits), made the first time it's asked for.
+const LINK_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789";
+const LINK_RE = /^[a-z2-9]{20}$/;
+async function linkOf(c, id) {
+  const made = Array.from(crypto.randomBytes(20), (b) => LINK_ALPHABET[b % 32]).join("");
+  await c.query("insert into record_links (token, record) values ($1, $2) on conflict (record) do nothing", [made, id]);
+  return (await c.query("select token from record_links where record = $1", [id])).rows[0].token;
+}
 
 // Access codes: 16 characters from an alphabet with no look-alikes, grouped in fours.
 function genAccessCode() {
@@ -1026,7 +1040,12 @@ if (APP === "holder") {
   const ticketFor = (id, challenge, exp) => crypto.createHmac("sha256", SESSION_SECRET).update("signin|" + id + "|" + challenge + "|" + exp).digest("base64url");
   app.post("/api/holder/start", wrap(async (req, res) => {
     if (limited("start:" + req.ip)) return res.status(429).json({ error: "Too many attempts. Wait a minute and try again." });
-    const id = String(req.body?.id || "").trim().toUpperCase();
+    // An assignment's own link gives its token in place of the ID.
+    const link = String(req.body?.link || "").trim().toLowerCase();
+    if (link && !LINK_RE.test(link)) return res.json({ mode: "none", error: "That link isn't a link to an assignment." });
+    const id = link ? (await pool.query("select record from record_links where token = $1", [link])).rows[0]?.record
+      : String(req.body?.id || "").trim().toUpperCase();
+    if (!id) return res.json({ mode: "none", error: "That link doesn't open any assignment. Check it against your mailing." });
     const data = await subjectOf(pool, id);
     if (!data) return res.json({ mode: "none", error: isLender(id) ? "There's no pledge of " + baseOf(id) + " to claim." : "No assignment with that ID is on the register." });
     if (TERMINAL.includes(data.status)) return res.json({ mode: "closed", status: data.status });
@@ -1112,7 +1131,7 @@ if (APP === "holder") {
       if (!row) throw new Reject(activeKey(d) ? 409 : 404, activeKey(d) ? d.party + " has used their transfer code; it no longer exists." : "Not saved yet.");
       const code = unseal(row.sealed);
       await c.query("update sealed_codes set revealed_at = coalesce(revealed_at, now()), revealed_by = coalesce(revealed_by, 'assignor') where id = $1", [id]);
-      return { code };
+      return { code, link: await linkOf(c, id) };
     });
     res.json(out);
   }));
@@ -1880,6 +1899,14 @@ if (APP === "issuer") {
     return m;
   }
 
+  // A record's own link for its assignee: the issuer can see it any time (it opens only the sign-in).
+  app.post("/api/issuer/record-link", wrap(async (req, res) => {
+    await recordAccess(req);
+    const id = String(req.body?.id || "");
+    if (!id) throw new Reject(400, "Which record?");
+    res.json({ link: await linkOf(pool, id) });
+  }));
+
   // The passkey is shown to the issuer once, for the passkey document; only its hash is kept.
   app.post("/api/issuer/passkey", wrap(async (req, res) => {
     await recordAccess(req);
@@ -1911,7 +1938,7 @@ if (APP === "issuer") {
       const code = unseal(row.sealed);
       await c.query("update sealed_codes set revealed_at = coalesce(revealed_at, now()), revealed_by = coalesce(revealed_by, $2) where id = $1",
         [id, (await currentUser(req))?.email || "issuer"]);
-      return { code };
+      return { code, link: await linkOf(c, id) };
     });
     res.json(out);
   }));

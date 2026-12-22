@@ -155,7 +155,7 @@ await codeBox.waitFor({ timeout: 20000 }).catch(() => {});
 ok(await codeBox.count() === 1, "the assignor's screen shows the new assignee's access code, once");
 await shot("6-assignee-code");
 const TRANSFER = (await codeBox.first().textContent()).trim();
-const QR_LINK = (await import(ROOT + "/src/print-packet.js")).assigneeLink(H, child.id);
+let QR_LINK = ""; // the assignment's own link, as the packet prints it
 // The mailing packet: the instruction letter with the entries filled in, and the code on its own page.
 {
   const [pop] = await Promise.all([page.waitForEvent("popup"), page.getByRole("button", { name: "Print mailing packet" }).first().click()]);
@@ -165,7 +165,8 @@ const QR_LINK = (await import(ROOT + "/src/print-packet.js")).assigneeLink(H, ch
     && /\/assignee/.test(txt) && /255 characters/.test(txt) && /30 days/.test(txt) && (await pop.locator("section.page").count()) === 2,
     "the mailing packet prints the letter with the entries and instructions, and the code on its own page");
   ok(await pop.locator("header .qr svg").count() === 1 && /Your assignment's page/.test(txt), "the letter has a QR code under the date");
-  ok(await pop.locator(".code-qr svg").count() === 1, "the sealed page has the QR code that signs in once");
+  QR_LINK = (txt.match(/https?:\/\/\S+\/assignee\/[a-z2-9]{20}/) || [""])[0];
+  ok(!!QR_LINK && !QR_LINK.includes(child.id), "the letter prints the assignment's own link, not its number: " + QR_LINK);
   if (SHOTS) await pop.screenshot({ path: SHOTS + "/6b-packet.png", fullPage: true });
   await pop.close();
 }
@@ -238,7 +239,7 @@ ok(after.status === "Accepted", "without the device key, nothing changes (" + af
   await p3.goto(QR_LINK);
   ok(!(await p3.getByRole("button", { name: "Request access" }).count()), "there's no Request access tab");
   await p3.getByLabel("Transfer code").waitFor({ timeout: 15000 });
-  ok((await p3.getByLabel("Assignment ID").inputValue()) === child.id, "the QR link opens the portal with the assignment ID filled in, straight to the transfer code");
+  ok((await p3.getByLabel("Assignment ID").inputValue()) === child.id, "the assignment's link opens the portal straight to its transfer code");
   await p3.getByLabel("Transfer code").fill(TRANSFER);
   await p3.getByRole("button", { name: "Continue" }).click();
   await p3.getByRole("heading", { name: "Set up this device" }).waitFor({ timeout: 15000 });

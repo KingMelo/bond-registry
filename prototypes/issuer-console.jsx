@@ -250,6 +250,31 @@ function NftPanel({ issuerId, a, nfts, ledger, flash }) {
   );
 }
 
+/** A record's own link on the assignee portal: random, so nobody reaches its sign-in by guessing a record number. */
+function RecordLink({ issuerId, id, links, setLinks, flash }) {
+  const link = links[id];
+  useEffect(() => {
+    if (link) return;
+    api.recordLink(issuerId, id).then((r) => setLinks((m) => ({ ...m, [id]: r.link }))).catch(() => {});
+  }, [id, link]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!link) return null;
+  const url = assigneeLink(ASSIGNEE_SITE, link);
+  return (
+    <div className="mt-5" data-testid="assignee-link">
+      <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 6 }}>The assignee's link</div>
+      <div className="flex gap-2 items-center">
+        <input readOnly value={url} onFocus={(e) => e.target.select()}
+          style={{ flex: 1, minWidth: 0, fontFamily: "ui-monospace, monospace", fontSize: 12, padding: "6px 8px", border: "1px solid " + T.rule, borderRadius: 2, color: T.ink, background: T.white }} />
+        <Button variant="quiet" onClick={() => navigator.clipboard.writeText(url).then(() => flash("Link copied."), () => flash("Select the link and copy it."))}>Copy</Button>
+      </div>
+      <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 4, lineHeight: 1.5 }}>
+        This assignment's own page. It opens only its sign-in: the transfer code the first time, the assignee's passkey after.
+        The mailing packet prints it, with a QR code, on the letter.
+      </div>
+    </div>
+  );
+}
+
 /** A record's units on the ledger chosen for it, the wallet they go to, and the ledger moves waiting for approval. */
 function UnitsPanel({ issuerId, a, nfts, ledger, flash }) {
   const mine = (nfts || []).filter((x) => x.ref === a.id && x.kind === "record");
@@ -495,6 +520,12 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
   // Clearing a lockout touches the credential store only.
   // An assignee's passkey can't be reset by anyone: control of the record is theirs alone.
   const [shownCodes, setShownCodes] = useState({}); // transfer codes the issuer opened on this page
+  const [links, setLinks] = useState({}); // each record's own link token, once asked for
+  // A new record's packet needs its link: fetched as soon as its code is on screen.
+  useEffect(() => {
+    if (sheet?.k !== "passkey" || !sheet.id || links[sheet.id]) return;
+    api.recordLink(issuerId, sheet.id).then((r) => setLinks((m) => ({ ...m, [sheet.id]: r.link }))).catch(() => {});
+  }, [sheet?.k, sheet?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function unlockCredential(a) {
     try { await api.clearLockout(issuerId, a.id); await reload(); } catch (e) { return flash(e.message); }
@@ -1194,7 +1225,8 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
             <Button onClick={() => {
               const rec = sheet.rec || reg.find((x) => x.id === sheet.id);
               if (!rec) return flash("Open the record to print its packet.");
-              try { printPacket({ rec, code: sheet.passkey, bond: bonds.find((b) => b.id === rec.bond),
+              if (!links[sheet.id]) return flash("Getting the assignee's link; try again in a moment.");
+              try { printPacket({ rec, code: sheet.passkey, link: links[sheet.id], bond: bonds.find((b) => b.id === rec.bond),
                 from: rec.origin === "AssignOut" ? rec.assignor : issuerName, issuer: issuerName, days: responseDays }); } catch (e) { flash(e.message); }
             }}>Print mailing packet</Button>
             <Button variant="quiet" onClick={() => setSheet(null)}>Done</Button>
@@ -1308,12 +1340,14 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
               </div>
             )}
 
+            {!TERMINAL.includes(a.status) && <RecordLink issuerId={issuerId} id={a.id} links={links} setLinks={setLinks} flash={flash} />}
+
             {a.accessCode === "unused" && !TERMINAL.includes(a.status) && (
               <div className="mt-5">
                 <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 8 }}>Transfer code and mailing packet</div>
                 <Note>
-                  {a.party} opens this assignment at Assignee access with the assignment ID and this
-                  transfer code, then accepts or rejects it with their passkey. The code works once;
+                  {a.party} opens this assignment at its own link (below) with this transfer code, then
+                  accepts or rejects it with their passkey. The code works once;
                   it's available here until they use it. The mailing packet is the instruction letter, with this
                   assignment's entries filled in, and the code on its own page to seal in its own envelope.
                   {isChild ? " " + a.assignor + " mails it with the signed instrument." : " Mail it with the signed instrument."}
@@ -1323,21 +1357,8 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                     <>
                       <div className="px-3 py-3 text-center" style={{ border: "2px solid " + T.ink, borderRadius: 2, background: T.white,
                         fontSize: 22, letterSpacing: "0.08em", color: T.ink, fontVariantNumeric: "tabular-nums", userSelect: "all" }}>{shownCodes[a.id]}</div>
-                      <div className="mt-3" data-testid="assignee-link">
-                        <div style={{ fontSize: 13, color: T.ink, marginBottom: 4 }}>The assignee's link</div>
-                        <div className="flex gap-2 items-center">
-                          <input readOnly value={assigneeLink(ASSIGNEE_SITE, a.id, shownCodes[a.id])} onFocus={(e) => e.target.select()}
-                            style={{ flex: 1, minWidth: 0, fontFamily: "ui-monospace, monospace", fontSize: 12, padding: "6px 8px", border: "1px solid " + T.rule, borderRadius: 2, color: T.ink, background: T.white }} />
-                          <Button variant="quiet" onClick={() => navigator.clipboard.writeText(assigneeLink(ASSIGNEE_SITE, a.id, shownCodes[a.id]))
-                            .then(() => flash("Link copied."), () => flash("Select the link and copy it."))}>Copy</Button>
-                        </div>
-                        <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 4, lineHeight: 1.5 }}>
-                          It opens {a.id} for the assignee, once, in place of typing the code: treat it like the code. Once they set up their passkey,
-                          their page is {assigneeLink(ASSIGNEE_SITE, a.id)} and asks for the passkey. The mailing packet carries it as a QR code in the sealed page.
-                        </div>
-                      </div>
                       <div className="mt-3">
-                        <Button onClick={() => { try { printPacket({ rec: a, code: shownCodes[a.id], bond: bonds.find((b) => b.id === a.bond),
+                        <Button onClick={() => { try { printPacket({ rec: a, code: shownCodes[a.id], link: links[a.id], bond: bonds.find((b) => b.id === a.bond),
                           from: isChild ? a.assignor : issuerName, issuer: issuerName, days: responseDays }); } catch (e) { flash(e.message); } }}>
                           Print mailing packet
                         </Button>
@@ -1345,7 +1366,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                     </>
                   ) : (
                     <Button variant="quiet" onClick={() => api.revealAccessCode(issuerId, a.id)
-                      .then((r) => setShownCodes((m) => ({ ...m, [a.id]: r.code }))).catch((e) => flash(e.message))}>Show transfer code</Button>
+                      .then((r) => { setShownCodes((m) => ({ ...m, [a.id]: r.code })); setLinks((m) => ({ ...m, [a.id]: r.link })); }).catch((e) => flash(e.message))}>Show transfer code</Button>
                   )}
                 </div>
               </div>

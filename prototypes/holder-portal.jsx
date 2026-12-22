@@ -882,17 +882,13 @@ export default function HolderPortal() {
   const [toast, setToast] = useState("");
 
   // sign-in
-  // An assignment's own link, /assignee/<ID> (or the older ?id=…), goes straight to it. With #k=<transfer code>
-  // it signs in with the code too; the code is taken out of the address bar at once.
-  const [linkedId, linkedCode] = useState(() => {
+  // An assignment's own link, /assignee/<token>, opens its sign-in straight away; so does ?id=… (older QR codes).
+  const [[linkedId, linkToken]] = useState(() => {
     if (typeof window === "undefined") return ["", ""];
     const m = window.location.pathname.match(/^\/assignee\/([^/]+)\/?$/);
-    let id = "";
-    try { id = m ? decodeURIComponent(m[1]) : new URLSearchParams(window.location.search).get("id") || ""; } catch { /* a malformed link opens the form */ }
-    const k = (window.location.hash.match(/^#k=([A-Za-z0-9-]+)$/) || [])[1] || "";
-    if (k) try { window.history.replaceState(null, "", window.location.pathname + window.location.search); } catch { /* fine */ }
-    return [id.trim().toUpperCase(), k];
-  })[0];
+    if (m) return ["", m[1].toLowerCase()];
+    return [(new URLSearchParams(window.location.search).get("id") || "").trim().toUpperCase(), ""];
+  });
   const [qId, setQId] = useState(linkedId);
   // The first-time tour of the review screen: offered once the new assignee's passkey is set up.
   const [tour, setTour] = useState(null); // null | "offer" | "on"
@@ -938,15 +934,15 @@ export default function HolderPortal() {
   // The same, from the list of assign-outs: for when the assignor left that screen before it showed.
   const [listCodes, setListCodes] = useState({});
   // The mailing packet for an assign-out this assignee made: the instruction letter and the code page.
-  function printFor(c, code) {
+  function printFor(c, code, link) {
     try {
-      printPacket({ rec: c, code, bond: bonds.find((b) => b.id === c.bond), from: open?.party || c.assignor,
+      printPacket({ rec: c, code, link, bond: bonds.find((b) => b.id === c.bond), from: open?.party || c.assignor,
         issuer: issuerOf(c), site: window.location.origin, days: responseDays });
     } catch (e) { flash(e.message); }
   }
 
   async function showTransferCode(c) {
-    try { const r = await api.assigneeCode(session.current?.token, c.id); setListCodes((m) => ({ ...m, [c.id]: { code: r.code } })); }
+    try { const r = await api.assigneeCode(session.current?.token, c.id); setListCodes((m) => ({ ...m, [c.id]: { code: r.code, link: r.link } })); }
     catch (e) { setListCodes((m) => ({ ...m, [c.id]: { error: e.message } })); }
   }
   useEffect(() => {
@@ -954,7 +950,7 @@ export default function HolderPortal() {
     let stop = false, tries = 0;
     const tick = async () => {
       if (stop) return;
-      try { const r = await api.assigneeCode(session.current?.token, childIssued.id); if (!stop) setChildCode({ code: r.code }); }
+      try { const r = await api.assigneeCode(session.current?.token, childIssued.id); if (!stop) setChildCode({ code: r.code, link: r.link }); }
       catch (e) {
         // Not saved yet while the device is still signing: try again shortly.
         if (e.status === 404 && tries++ < 60) return setTimeout(tick, 1000);
@@ -996,23 +992,23 @@ export default function HolderPortal() {
   const [qStep, setQStep] = useState(null); // null | { mode: "code" } | { mode: "passkey", ... }
   const autoStarted = useRef(false);
   useEffect(() => {
-    if (!ready || autoStarted.current || !linkedId || tab !== "access") return;
+    if (!ready || autoStarted.current || !(linkedId || linkToken) || tab !== "access") return;
     autoStarted.current = true;
-    start(linkedId);
+    start(linkToken ? { link: linkToken } : linkedId);
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function start(given) {
-    const id = (typeof given === "string" ? given : qId).trim().toUpperCase();
-    if (!id) return;
+    const link = given && typeof given === "object" && given.link ? given.link : "";
+    const id = link ? "" : (typeof given === "string" ? given : qId).trim().toUpperCase();
+    if (!id && !link) return;
     setQErr("");
     let r;
-    try { r = await api.holderStart(id); } catch (e) { return setQErr(e.message); }
+    try { r = await api.holderStart(id, link); } catch (e) { return setQErr(e.message); }
     if (r.mode === "code" || r.mode === "passkey") {
-      // Keep the assignment's own link in the address, so the page can be bookmarked or reopened straight to it.
-      try { window.history.replaceState(null, "", "/assignee/" + encodeURIComponent(id) + window.location.hash); } catch { /* fine without it */ }
-      setQStep(r);
-      if (r.mode === "code" && linkedCode && id === linkedId && !codeUsed.current) { codeUsed.current = true; return signInWithCode(id, linkedCode); }
-      return;
+      // Typed in: keep the ID in the address, so the page can be reopened straight to it. A link stays as it is.
+      if (!link) try { const u = new URL(window.location.href); u.searchParams.set("id", r.id); window.history.replaceState(null, "", u); } catch { /* fine without it */ }
+      if (link) setQId(r.id);
+      return setQStep(r);
     }
     if (r.mode === "locked") return setQErr(lockedSay(r.wait));
     if (r.mode === "closed") return setQErr("This record is " + (LABEL[r.status] || r.status).toLowerCase() + " and can no longer be acted on.");
@@ -1034,11 +1030,10 @@ export default function HolderPortal() {
     else setView("device");
   }
 
-  const codeUsed = useRef(false);
-  async function signInWithCode(givenId, givenCode) {
-    const id = typeof givenId === "string" ? givenId : qStep?.id || qId.trim().toUpperCase();
+  async function signInWithCode() {
+    const id = qStep?.id || qId.trim().toUpperCase();
     let res;
-    try { res = await api.signIn(id, typeof givenCode === "string" ? givenCode : qKey); } catch (e) { setQErr(e.message); return; }
+    try { res = await api.signIn(id, qKey); } catch (e) { setQErr(e.message); return; }
     if (!res.ok) {
       if (res.code === "locked") {
         await reload().catch(() => {});
@@ -1550,7 +1545,7 @@ export default function HolderPortal() {
                     {lenderCode?.code ? (
                       <>
                         Give {open.pledgeTo} this code with your pledge agreement. They open{" "}
-                        <span style={{ fontFamily: mono }}>{(typeof window !== "undefined" ? window.location.origin : "") + "/assignee/" + open.id + "~P"}</span>{" "}
+                        <span style={{ fontFamily: mono }}>{(typeof window !== "undefined" ? window.location.origin : "") + "/assignee?id=" + open.id + "~P"}</span>{" "}
                         and claim the pledge with it, on their own device.
                         <div data-testid="lender-code" style={{ fontFamily: mono, fontSize: 18, letterSpacing: 1, margin: "8px 0" }}>{lenderCode.code}</div>
                       </>
@@ -1694,7 +1689,7 @@ export default function HolderPortal() {
                         <div style={{ fontSize: 12, color: T.inkSoft, marginBottom: 4 }}>{c.party}'s transfer code: seal it and send it with your signed instrument. It works once.</div>
                         <div className="px-3 py-2 text-center" style={{ border: "2px solid " + T.ink, borderRadius: 2, fontSize: 20, letterSpacing: "0.08em",
                           color: T.ink, fontVariantNumeric: "tabular-nums", userSelect: "all" }}>{listCodes[c.id].code}</div>
-                        <div className="mt-2"><Button variant="quiet" onClick={() => printFor(c, listCodes[c.id].code)}>Print mailing packet</Button></div>
+                        <div className="mt-2"><Button variant="quiet" onClick={() => printFor(c, listCodes[c.id].code, listCodes[c.id].link)}>Print mailing packet</Button></div>
                       </div>
                     ) : listCodes[c.id]?.error ? (
                       <div style={{ fontSize: 12, color: T.inkSoft, lineHeight: 1.5 }}>{listCodes[c.id].error}</div>
@@ -1815,7 +1810,7 @@ export default function HolderPortal() {
                     fontSize: 24, letterSpacing: "0.08em", color: T.ink, fontVariantNumeric: "tabular-nums", userSelect: "all" }}>
                     {childCode.code}
                   </div>
-                  <div className="mb-3"><Button onClick={() => printFor({ ...childIssued, ...(reg.find((x) => x.id === childIssued.id) || {}), address: childIssued.address }, childCode.code)}>Print mailing packet</Button></div>
+                  <div className="mb-3"><Button onClick={() => printFor({ ...childIssued, ...(reg.find((x) => x.id === childIssued.id) || {}), address: childIssued.address }, childCode.code, childCode.link)}>Print mailing packet</Button></div>
                   <Note kind="warn">
                     <strong style={{ fontWeight: 600 }}>Keep it private.</strong> Print the mailing packet: the instruction letter, and
                     this code on its own page to seal in its own envelope. Send both with your signed instrument to {childIssued.party} in one certified

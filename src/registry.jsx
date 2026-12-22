@@ -49,7 +49,8 @@ export async function openExtract(url, body) {
 export const api = {
   signIn: (id, passkey) => call("POST", "/api/holder/signin", { id, passkey }),
   holderPrepare: (body) => call("POST", "/api/holder/prepare", body),
-  holderStart: (id) => call("POST", "/api/holder/start", { id }),
+  holderStart: (id, link) => call("POST", "/api/holder/start", link ? { link } : { id }),
+  recordLink: (issuer, id) => call("POST", "/api/issuer/record-link", { issuer, id }),
   signInPasskey: (body) => call("POST", "/api/holder/signin-passkey", body),
   holderMine: (token) => call("POST", "/api/holder/mine", { token }),
   assigneeCode: (token, id) => call("POST", "/api/holder/assignee-code", { token, id }),
