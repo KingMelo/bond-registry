@@ -514,7 +514,7 @@ async function readState(bondFilter, params) {
   const cred = new Map(creds.rows.map((r) => [r.id, r]));
   const sealedRows = APP === "holder" ? [] : (await pool.query(
     `select s.id, s.revealed_at, s.revealed_by from sealed_codes s join assignments a on a.id = s.id join bonds b on b.id = a.bond where ${bondFilter}`, params)).rows;
-  // "unused": the assignee hasn't used their transfer code yet; it can be viewed until they do.
+  // "unused" (the name stays for the apps): the assignee's access code is on file and can be shown.
   const sealed = new Map(sealedRows.map((r) => [r.id, "unused"]));
   return {
     bonds: bonds.rows.map((r) => {
@@ -1067,7 +1067,9 @@ if (APP === "holder") {
     const was = (await c.query("select data->$2 as k from assignments where id = $1", [base, keyPath(id)])).rows[0]?.k || {};
     await c.query("update assignments set data = data || jsonb_build_object($3::text, $2::jsonb), rev = rev + 1 where id = $1",
       [base, JSON.stringify({ ...was, nonce: Number(was.nonce || 0), since: stampNow(), ...(lender ? { claimedOn: isoDay() } : {}) }), keyPath(id)]);
-    await c.query("delete from sealed_codes where id = $1", [id]);
+    // The lender's code is spent once it claims the pledge; an assignee's stays on file, so the issuer
+    // (and the assignor) can show it and reprint the packet at any time.
+    if (lender) await c.query("delete from sealed_codes where id = $1", [id]);
     await c.query("insert into events (eid, bond, assignment, data) values ($1, $2, $3, $4)",
       [crypto.randomUUID(), data.bond, base, { bond: data.bond, id: base, t: stampNow(), ev: lender ? "PledgeClaimed" : "AccessCodeUsed", actor: lender ? "LENDER" : "HOLDER",
         ref: lender ? data.party + " opened the pledge with their access code" : "First opened with its access code" }]);
@@ -1279,7 +1281,7 @@ if (APP === "holder") {
       if (!d) throw new Reject(404, "Not saved yet.");
       if (d.origin !== "AssignOut" || d.parent !== session.id) throw new Reject(403, "That isn't one of your assign-outs.");
       const row = (await c.query("select * from sealed_codes where id = $1 for update", [id])).rows[0];
-      if (!row) throw new Reject(openedBy(d) ? 409 : 404, openedBy(d) ? d.party + " has opened their assignment with the access code; it's no longer shown." : "Not saved yet.");
+      if (!row) throw new Reject(openedBy(d) ? 409 : 404, openedBy(d) ? d.party + "'s access code isn't on file: it was opened before codes were kept." : "Not saved yet.");
       const code = unseal(row.sealed);
       await c.query("update sealed_codes set revealed_at = coalesce(revealed_at, now()), revealed_by = coalesce(revealed_by, 'assignor') where id = $1", [id]);
       return { code, link: await linkOf(c, id) };
@@ -2155,13 +2157,13 @@ if (APP === "issuer") {
     res.type("html").send(extract.render(ex, { verifyAt: (process.env.ASSIGNEE_URL || process.env.VITE_ASSIGNEE_SITE || "https://registry.omni-stance.com").replace(/\/+$/, "") + "/assignee#verify" }));
   }));
 
-  // A new assignee's transfer code, for the issuer to review: any number of times, until it's used.
+  // An assignee's access code, for the issuer to review and reprint: any number of times.
   app.post("/api/issuer/access-code/reveal", wrap(async (req, res) => {
     await recordAccess(req);
     const { id } = req.body || {};
     const out = await tx(async (c) => {
       const row = (await c.query("select * from sealed_codes where id = $1 for update", [id])).rows[0];
-      if (!row) throw new Reject(404, "There's no access code to show for " + id + ": the assignee has already opened their assignment with it.");
+      if (!row) throw new Reject(404, "There's no access code on file for " + id + ".");
       const code = unseal(row.sealed);
       await c.query("update sealed_codes set revealed_at = coalesce(revealed_at, now()), revealed_by = coalesce(revealed_by, $2) where id = $1",
         [id, (await currentUser(req))?.email || "issuer"]);

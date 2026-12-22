@@ -171,7 +171,7 @@ let QR_LINK = ""; // the assignment's own link, as the packet prints it
 await page.getByRole("button", { name: "Back to my record" }).click().catch(() => {});
 const again = page.getByRole("button", { name: /access code/ });
 if (await again.count()) { await again.first().click(); await page.waitForTimeout(800); }
-ok(await page.getByText(/^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/).count() > 0, "the assignor can show the access code again from their record, until it's opened");
+ok(await page.getByText(/^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/).count() > 0, "the assignor can show the access code again from their record");
 // The assignor records the certified mailing from their list: click Edit, fill it in, confirm.
 const childCard = page.locator("div.mb-2", { has: page.getByText(child.id + " · ", { exact: false }) }).first();
 await childCard.getByRole("button", { name: "Edit" }).click();

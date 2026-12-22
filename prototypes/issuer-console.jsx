@@ -1269,7 +1269,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
           <Note kind="warn">
             Print the mailing packet: one letter with this assignment's entries, its link and QR code, this access code
             and how to take its units on the ledger. Send it in the same certified mailing as the signed instrument. You can
-            show the code and print the packet again from the record until the assignee uses it.
+            show the code and print the packet again from the record at any time.
           </Note>
           <div className="mt-4 space-y-3">
             <Button onClick={() => {
@@ -1400,7 +1400,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                 <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 8 }}>Access code and mailing packet</div>
                 <Note>
                   {a.party} opens this assignment at its own link (below) with this access code, and can connect their wallet
-                  there to receive the units. It's shown here until they first open it. The mailing packet is one letter with everything they need:
+                  there to receive the units. It stays available here, so you can show it and reprint the packet at any time. The mailing packet is one letter with everything they need:
                   this assignment's entries, its link and QR code, the access code, and how to take its units.
                   {isChild ? " " + a.assignor + " mails it with the signed instrument." : " Mail it with the signed instrument."}
                 </Note>

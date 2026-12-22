@@ -1747,7 +1747,7 @@ export default function HolderPortal() {
                   </span>
                   <Chip s={c.status} />
                 </div>
-                {["AwaitingCredential", "CredentialRequested", "Issued"].includes(c.status) && !c.deviceKey?.fingerprint && (
+                {!["Cancelled", "Rejected", "Superseded", "Redeemed"].includes(c.status) && !c.deviceKey?.fingerprint && (
                   <div className="mt-3">
                     {listCodes[c.id]?.code ? (
                       <div>

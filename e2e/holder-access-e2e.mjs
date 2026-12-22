@@ -115,8 +115,7 @@ ok(!a1.opened, "before it's opened, the register says so");
 const s1 = await call(H, "POST", "/api/holder/signin", { id: a1.id, passkey: CODE1 });
 ok(s1.ok && s1.token && !s1.enroll, "the access code opens a session, with no device to set up");
 ok((await hrec(a1.id)).opened === true && (await st()).events.some((x) => x.id === a1.id && x.ev === "AccessCodeUsed"), "the register notes that it was opened, in its history too");
-e = await tryCall(I, "POST", "/api/issuer/access-code/reveal", { issuer: issuerId, id: a1.id });
-ok(e?.status === 404, "once opened, the code is no longer shown to the issuer (" + e?.status + ")");
+ok((await call(I, "POST", "/api/issuer/access-code/reveal", { issuer: issuerId, id: a1.id })).code === CODE1, "once opened, the issuer can still show the code and reprint the packet");
 ok((await call(H, "POST", "/api/holder/signin", { id: a1.id, passkey: CODE1 })).ok, "and it keeps opening the assignment: it's the assignee's to keep");
 ok((await call(H, "POST", "/api/holder/start", { id: a1.id })).mode === "code", "Holder access keeps asking for the code");
 e = await tryCall(H, "POST", "/api/holder/key/prepare", { token: s1.token });
@@ -149,7 +148,7 @@ ok(/^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$/.test(CODE2), "the assignor gets the new assi
 const again = (await call(H, "POST", "/api/holder/assignee-code", { token: s1.token, id: child.id })).code;
 const byIssuer = (await call(I, "POST", "/api/issuer/access-code/reveal", { issuer: issuerId, id: child.id })).code;
 const byIssuer2 = (await call(I, "POST", "/api/issuer/access-code/reveal", { issuer: issuerId, id: child.id })).code;
-ok(again === CODE2 && byIssuer === CODE2 && byIssuer2 === CODE2, "the issuer (and assignor) can review it as many times as needed until it's opened");
+ok(again === CODE2 && byIssuer === CODE2 && byIssuer2 === CODE2, "the issuer (and assignor) can review it as many times as needed");
 e = await tryCall(H, "POST", "/api/commit", { reg: [{ ...(await hrec(child.id)), status: "CredentialRequested" }], events: [] });
 ok([401, 403].includes(e?.status), "there's no unsigned 'request access' path any more (" + e?.status + ")");
 let c2 = await hrec(child.id);
@@ -162,8 +161,7 @@ const phone2 = newDevice();
 const s2 = await signIn(child.id, CODE2);
 {
   ok((await call(H, "POST", "/api/holder/signin", { id: child.id, passkey: CODE2 })).ok, "the new assignee's code keeps opening their assignment");
-  const gone = await tryCall(H, "POST", "/api/holder/assignee-code", { token: s1.token, id: child.id });
-  ok(gone?.status === 409, "once they've opened it, the assignor can't see their code any more (" + gone?.status + ")");
+  ok((await call(H, "POST", "/api/holder/assignee-code", { token: s1.token, id: child.id })).code === CODE2, "once they've opened it, the assignor can still show their code");
   const cur = await hrec(child.id), par = await hrec(a1.id);
   const cancel = await hsave(s1.token, phone, { reg: [{ ...cur, status: "Cancelled" }, { ...par, units: par.units + 1040 }] }).then(() => null, (x) => x);
   ok(cancel?.status === 409, "and can't cancel it: only the assignee answers it now (" + cancel?.status + ")");
@@ -182,8 +180,7 @@ ok(e?.status === 400 && /255/.test(e.message), "a rejection needs at least 255 c
 await hsave(s2.token, phone2, { reg: [{ ...c2, status: "Rejected", rejectionReason: LONG }, { ...a1, units: a1.units + 1040 }],
   events: [ev(c2.bond, c2.id, "AssignmentRejected", "see reason")] });
 ok((await hrec(a1.id)).units === 1_000_000, "the rejected $10.40 is back on A00001");
-e = await tryCall(I, "POST", "/api/issuer/access-code/reveal", { issuer: issuerId, id: child.id });
-ok(e?.status === 404, "once opened, the code isn't shown to the issuer either (" + e?.status + ")");
+ok((await call(I, "POST", "/api/issuer/access-code/reveal", { issuer: issuerId, id: child.id })).code === CODE2, "the code stays on file for the issuer");
 
 // 5b. The UCC-3 for an assignment the issuer made is the issuer's: the holder can't record it.
 {
