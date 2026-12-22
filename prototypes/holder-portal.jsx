@@ -882,8 +882,17 @@ export default function HolderPortal() {
   const [toast, setToast] = useState("");
 
   // sign-in
-  // ?id=… (the QR code on the mailing packet) fills in the assignment ID and goes straight to its next step.
-  const linkedId = typeof window !== "undefined" ? (new URLSearchParams(window.location.search).get("id") || "").trim().toUpperCase() : "";
+  // An assignment's own link, /assignee/<ID> (or the older ?id=…), goes straight to it. With #k=<transfer code>
+  // it signs in with the code too; the code is taken out of the address bar at once.
+  const [linkedId, linkedCode] = useState(() => {
+    if (typeof window === "undefined") return ["", ""];
+    const m = window.location.pathname.match(/^\/assignee\/([^/]+)\/?$/);
+    let id = "";
+    try { id = m ? decodeURIComponent(m[1]) : new URLSearchParams(window.location.search).get("id") || ""; } catch { /* a malformed link opens the form */ }
+    const k = (window.location.hash.match(/^#k=([A-Za-z0-9-]+)$/) || [])[1] || "";
+    if (k) try { window.history.replaceState(null, "", window.location.pathname + window.location.search); } catch { /* fine */ }
+    return [id.trim().toUpperCase(), k];
+  })[0];
   const [qId, setQId] = useState(linkedId);
   // The first-time tour of the review screen: offered once the new assignee's passkey is set up.
   const [tour, setTour] = useState(null); // null | "offer" | "on"
@@ -999,9 +1008,11 @@ export default function HolderPortal() {
     let r;
     try { r = await api.holderStart(id); } catch (e) { return setQErr(e.message); }
     if (r.mode === "code" || r.mode === "passkey") {
-      // Keep the ID in the address, so the page can be bookmarked or reopened straight to it.
-      try { const u = new URL(window.location.href); u.searchParams.set("id", id); window.history.replaceState(null, "", u); } catch { /* fine without it */ }
-      return setQStep(r);
+      // Keep the assignment's own link in the address, so the page can be bookmarked or reopened straight to it.
+      try { window.history.replaceState(null, "", "/assignee/" + encodeURIComponent(id) + window.location.hash); } catch { /* fine without it */ }
+      setQStep(r);
+      if (r.mode === "code" && linkedCode && id === linkedId && !codeUsed.current) { codeUsed.current = true; return signInWithCode(id, linkedCode); }
+      return;
     }
     if (r.mode === "locked") return setQErr(lockedSay(r.wait));
     if (r.mode === "closed") return setQErr("This record is " + (LABEL[r.status] || r.status).toLowerCase() + " and can no longer be acted on.");
@@ -1023,10 +1034,11 @@ export default function HolderPortal() {
     else setView("device");
   }
 
-  async function signInWithCode() {
-    const id = qStep?.id || qId.trim().toUpperCase();
+  const codeUsed = useRef(false);
+  async function signInWithCode(givenId, givenCode) {
+    const id = typeof givenId === "string" ? givenId : qStep?.id || qId.trim().toUpperCase();
     let res;
-    try { res = await api.signIn(id, qKey); } catch (e) { setQErr(e.message); return; }
+    try { res = await api.signIn(id, typeof givenCode === "string" ? givenCode : qKey); } catch (e) { setQErr(e.message); return; }
     if (!res.ok) {
       if (res.code === "locked") {
         await reload().catch(() => {});
@@ -1538,7 +1550,7 @@ export default function HolderPortal() {
                     {lenderCode?.code ? (
                       <>
                         Give {open.pledgeTo} this code with your pledge agreement. They open{" "}
-                        <span style={{ fontFamily: mono }}>{(typeof window !== "undefined" ? window.location.origin : "") + "/assignee?id=" + open.id + "~P"}</span>{" "}
+                        <span style={{ fontFamily: mono }}>{(typeof window !== "undefined" ? window.location.origin : "") + "/assignee/" + open.id + "~P"}</span>{" "}
                         and claim the pledge with it, on their own device.
                         <div data-testid="lender-code" style={{ fontFamily: mono, fontSize: 18, letterSpacing: 1, margin: "8px 0" }}>{lenderCode.code}</div>
                       </>

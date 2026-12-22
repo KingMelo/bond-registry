@@ -7,8 +7,13 @@ export const ASSIGNEE_SITE = (import.meta.env?.VITE_ASSIGNEE_SITE || "https://re
 
 import QRCode from "qrcode";
 
-/** The link a packet's QR code opens: the assignee portal with the assignment ID filled in. */
-export const assigneeLink = (site, id) => site.replace(/\/+$/, "") + "/assignee?id=" + encodeURIComponent(id);
+/**
+ * An assignment's own link on the assignee portal. With the transfer code it opens the assignment
+ * straight away, once, until the assignee sets up their passkey (the code rides in the #fragment,
+ * which browsers never send to a server); without it, the same link asks for that passkey.
+ */
+export const assigneeLink = (site, id, code) => site.replace(/\/+$/, "") + "/assignee/" + encodeURIComponent(id)
+  + (code ? "#k=" + String(code).toUpperCase().replace(/[^A-Z0-9]/g, "") : "");
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
 const money = (cents) => "$" + (Number(cents || 0) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -23,8 +28,9 @@ const longDate = (d = new Date()) => d.toLocaleDateString("en-US", { month: "lon
  * site:  the assignee portal's base URL
  * days:  the response period
  */
-export function packetHtml({ rec, code, bond, from, issuer, site = ASSIGNEE_SITE, days = 30, qr = "" }) {
+export function packetHtml({ rec, code, bond, from, issuer, site = ASSIGNEE_SITE, days = 30, qr = "", codeQr = "" }) {
   const portal = site + "/assignee";
+  const own = assigneeLink(site, rec.id);
   const share = bond?.total ? ((Number(rec.units) / Number(bond.total)) * 100).toFixed(6) + "%" : "—";
   const rows = [
     ["Assignment ID", rec.id],
@@ -39,9 +45,8 @@ export function packetHtml({ rec, code, bond, from, issuer, site = ASSIGNEE_SITE
     rec.filingNumber ? ["UCC-3 filing number", rec.filingNumber] : null,
   ].filter(Boolean);
   const steps = [
-    `Scan the code at the top right with your phone's camera (your assignment ID fills in), or go to <b>${esc(portal)}</b> and enter <b>${esc(rec.id)}</b>, then choose Continue.`,
-    `Open the sealed envelope marked <b>Transfer code</b> and enter the code it holds. It works once.`,
-    `Set up your passkey when asked: your phone or computer (face, fingerprint or PIN), a password manager, or a security key such as a YubiKey or Trezor. From then on it is how you sign in and approve every action. Nobody else can act for you.`,
+    `Open the sealed envelope marked <b>Transfer code</b> and scan its code with your phone's camera. It opens your assignment's own page, once.`,
+    `Set up your passkey straight away when asked: your phone or computer (face, fingerprint or PIN), a password manager, or a security key such as a YubiKey or Trezor. From then on it is how you sign in and approve every action. Nobody else can act for you.`,
     `Review the assignment and check the amount against the signed instrument in this mailing.`,
     `Record your delivery receipt: the certified mail number, the date you received this, and a copy of the receipt (USPS confirmation or signed return receipt).`,
     `Accept the assignment, or reject it with a written reason of at least 255 characters. Either is confirmed with your passkey and recorded on the register.`,
@@ -59,7 +64,7 @@ export function packetHtml({ rec, code, bond, from, issuer, site = ASSIGNEE_SITE
       </div>
       <div class="meta">
         <div>${esc(longDate())}</div>
-        ${qr ? `<div class="qr">${qr}</div><div class="qr-cap">Scan to open ${esc(rec.id)}</div>` : ""}
+        ${qr ? `<div class="qr">${qr}</div><div class="qr-cap">Your assignment's page</div>` : ""}
       </div>
     </header>
     <h1>Notice of assignment and instructions</h1>
@@ -79,6 +84,7 @@ export function packetHtml({ rec, code, bond, from, issuer, site = ASSIGNEE_SITE
     <ul>
       <li>Anyone can check this assignment without signing in: choose <b>Verify</b> at ${esc(portal)} and enter the assignment ID.
         You can check your copy of the instrument there too.</li>
+      <li>Your assignment's own page is <b>${esc(own)}</b> (the code at the top right). Bookmark it: once your passkey is set up, that link and your passkey are all you need.</li>
       <li>Keep the transfer code private. It works once; after your passkey is set up it no longer opens the assignment.</li>
       <li>Nobody can reset or replace your passkey, not even ${esc(issuer)}: it is your control of this assignment. Use one that syncs to your account or password manager, or keep your security key safe.</li>
       <li>Once it's in effect you can assign portions onward from the same page, and record the UCC-3 for each.</li>
@@ -96,13 +102,14 @@ export function packetHtml({ rec, code, bond, from, issuer, site = ASSIGNEE_SITE
     <table class="entries narrow">
       <tr><th>For</th><td>${esc(rec.party)}</td></tr>
       <tr><th>Assignment ID</th><td class="mono">${esc(rec.id)}</td></tr>
-      <tr><th>Where to use it</th><td>${esc(portal)}</td></tr>
     </table>
-    <div class="code">${esc(code)}</div>
+    ${codeQr ? `<div class="code-qr">${codeQr}</div><div class="qr-cap center">Scan with your phone's camera to open your assignment</div>` : ""}
     <ol>
-      <li>Enter your assignment ID at ${esc(portal)}, then this code.</li>
-      <li>Set up your passkey straight away. From then on this code no longer works.</li>
+      <li>Scan the code above. It opens your assignment and signs you in, once.</li>
+      <li>Set up your passkey straight away. From then on the code no longer works, and your page at ${esc(own)} asks for your passkey instead.</li>
+      <li>Can't scan? Go to ${esc(own)} and enter this transfer code:</li>
     </ol>
+    <div class="code">${esc(code)}</div>
     <p class="small">It works once and only for this assignment. Don't share it, photograph it or send it by email.
       Anyone holding it before you set up your passkey could claim the assignment.</p>
     <footer>${esc(rec.id)} · Transfer code page</footer>
@@ -137,7 +144,8 @@ export function packetHtml({ rec, code, bond, from, issuer, site = ASSIGNEE_SITE
   footer { margin-top: 12px; font-family: Helvetica, Arial, sans-serif; font-size: 7.5pt; color: #6B7280; border-top: 1px solid #C9CDD2; padding-top: 3px; }
   .fold { font-family: Helvetica, Arial, sans-serif; font-size: 8pt; color: #6B7280; text-align: center; border-bottom: 1px dashed #9AA0A6; padding-bottom: 4px; margin-bottom: 28px; }
   .confidential { font-family: Helvetica, Arial, sans-serif; text-transform: uppercase; letter-spacing: 0.18em; font-size: 9pt; color: #8B2A26; margin-bottom: 4px; }
-  .code { margin: 28px 0; padding: 22px 10px; border: 2.5px solid #1B1F24; text-align: center; font-family: "Courier New", monospace; font-size: 30pt; letter-spacing: 0.12em; }
+  .code-qr { width: 1.9in; height: 1.9in; margin: 22px auto 4px; } .code-qr svg { width: 100%; height: 100%; display: block; } .center { text-align: center; font-family: Helvetica, Arial, sans-serif; }
+  .code { margin: 14px 0; padding: 22px 10px; border: 2.5px solid #1B1F24; text-align: center; font-family: "Courier New", monospace; font-size: 30pt; letter-spacing: 0.12em; }
   @media screen { body { background: #E8EAEC; } .page { background: #fff; max-width: 8.5in; margin: 16px auto; padding: 0.7in 0.7in 1in; box-shadow: 0 1px 4px rgba(0,0,0,.15); } }
 </style></head><body>${letter}${codePage}</body></html>`;
 }
@@ -152,9 +160,10 @@ export function printPacket(opts) {
   if (!w) throw new Error("Your browser blocked the print window. Allow pop-ups for this site and try again.");
   w.document.write("<p style='font-family:sans-serif;padding:24px'>Preparing the mailing packet…</p>");
   const site = opts.site || ASSIGNEE_SITE;
-  qrSvg(assigneeLink(site, opts.rec.id)).catch(() => "").then((qr) => {
+  Promise.all([qrSvg(assigneeLink(site, opts.rec.id)).catch(() => ""),
+    opts.code ? qrSvg(assigneeLink(site, opts.rec.id, opts.code)).catch(() => "") : ""]).then(([qr, codeQr]) => {
     w.document.open();
-    w.document.write(packetHtml({ ...opts, site, qr }));
+    w.document.write(packetHtml({ ...opts, site, qr, codeQr }));
     w.document.close();
     w.focus();
     setTimeout(() => { try { w.print(); } catch { /* the window stays open for printing by hand */ } }, 350);

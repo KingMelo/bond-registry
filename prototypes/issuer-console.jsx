@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { nextIssuedId } from "../src/registry.jsx";
-import { printPacket } from "../src/print-packet.js";
+import { printPacket, assigneeLink, ASSIGNEE_SITE } from "../src/print-packet.js";
 import { openExtract } from "../src/registry.jsx";
 import { useRegistry, api, today, stamp, newEid, generatePasskey, Loading, parseUnits, dollars, shortHash, responseDeadline } from "../src/registry.jsx";
 
@@ -1323,6 +1323,19 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                     <>
                       <div className="px-3 py-3 text-center" style={{ border: "2px solid " + T.ink, borderRadius: 2, background: T.white,
                         fontSize: 22, letterSpacing: "0.08em", color: T.ink, fontVariantNumeric: "tabular-nums", userSelect: "all" }}>{shownCodes[a.id]}</div>
+                      <div className="mt-3" data-testid="assignee-link">
+                        <div style={{ fontSize: 13, color: T.ink, marginBottom: 4 }}>The assignee's link</div>
+                        <div className="flex gap-2 items-center">
+                          <input readOnly value={assigneeLink(ASSIGNEE_SITE, a.id, shownCodes[a.id])} onFocus={(e) => e.target.select()}
+                            style={{ flex: 1, minWidth: 0, fontFamily: "ui-monospace, monospace", fontSize: 12, padding: "6px 8px", border: "1px solid " + T.rule, borderRadius: 2, color: T.ink, background: T.white }} />
+                          <Button variant="quiet" onClick={() => navigator.clipboard.writeText(assigneeLink(ASSIGNEE_SITE, a.id, shownCodes[a.id]))
+                            .then(() => flash("Link copied."), () => flash("Select the link and copy it."))}>Copy</Button>
+                        </div>
+                        <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 4, lineHeight: 1.5 }}>
+                          It opens {a.id} for the assignee, once, in place of typing the code: treat it like the code. Once they set up their passkey,
+                          their page is {assigneeLink(ASSIGNEE_SITE, a.id)} and asks for the passkey. The mailing packet carries it as a QR code in the sealed page.
+                        </div>
+                      </div>
                       <div className="mt-3">
                         <Button onClick={() => { try { printPacket({ rec: a, code: shownCodes[a.id], bond: bonds.find((b) => b.id === a.bond),
                           from: isChild ? a.assignor : issuerName, issuer: issuerName, days: responseDays }); } catch (e) { flash(e.message); } }}>

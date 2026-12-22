@@ -164,7 +164,8 @@ const QR_LINK = (await import(ROOT + "/src/print-packet.js")).assigneeLink(H, ch
   ok(txt.includes(child.id) && txt.includes("$10.40") && txt.includes("Company D, LLC") && txt.includes(TRANSFER)
     && /\/assignee/.test(txt) && /255 characters/.test(txt) && /30 days/.test(txt) && (await pop.locator("section.page").count()) === 2,
     "the mailing packet prints the letter with the entries and instructions, and the code on its own page");
-  ok(await pop.locator("header .qr svg").count() === 1 && /Scan to open/.test(txt), "the letter has a QR code under the date");
+  ok(await pop.locator("header .qr svg").count() === 1 && /Your assignment's page/.test(txt), "the letter has a QR code under the date");
+  ok(await pop.locator(".code-qr svg").count() === 1, "the sealed page has the QR code that signs in once");
   if (SHOTS) await pop.screenshot({ path: SHOTS + "/6b-packet.png", fullPage: true });
   await pop.close();
 }
