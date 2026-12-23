@@ -74,6 +74,7 @@ export const api = {
   logout: () => call("POST", "/api/auth/logout"),
   setName: (name) => call("POST", "/api/auth/name", { name }),
   setLegalName: (issuer, legalName) => call("POST", "/api/issuer/legal-name", { issuer, legalName }),
+  setContactEmail: (issuer, email) => call("POST", "/api/issuer/contact-email", { issuer, email }),
   forgot: (email) => call("POST", "/api/auth/forgot", { email }),
   resetPassword: (token, password) => call("POST", "/api/auth/reset", { token, password }),
   createIssuer: (legalName, issuerCode) => call("POST", "/api/issuers", { legalName, issuerCode }),

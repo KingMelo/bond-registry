@@ -537,6 +537,16 @@ export default function IssuerApp() {
         try { await api.setLegalName(issuer.id, name); await loadMe(); } catch (e) { window.alert(e.message); }
       }}><span style={{ fontSize: 12 }} data-testid="edit-legal-name">(edit)</span></TextLink></>}
       {issuer && issuer.status !== "approved" && <span> · {STATUS_LABEL[issuer.status].toLowerCase()}</span>}
+      {issuer && (
+        <span style={{ display: "block" }} data-testid="contact-email">
+          Questions to: {issuer.contactEmail || <i>none yet: packets can't be printed without one</i>}
+          {issuer.role === "owner" && <>{" "}<TextLink onClick={async () => {
+            const email = window.prompt("The email address printed on every mailing packet for questions:", issuer.contactEmail || "");
+            if (email == null || email.trim() === (issuer.contactEmail || "")) return;
+            try { await api.setContactEmail(issuer.id, email); await loadMe(); } catch (e) { window.alert(e.message); }
+          }}><span style={{ fontSize: 12 }} data-testid="edit-contact-email">{issuer.contactEmail ? "(edit)" : "(add)"}</span></TextLink></>}
+        </span>
+      )}
       <span style={{ display: "block" }}>
         {me.user.name}
         {" "}<TextLink onClick={async () => {

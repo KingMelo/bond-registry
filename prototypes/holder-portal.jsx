@@ -1063,7 +1063,7 @@ export default function HolderPortal() {
   function printFor(c, code, link) {
     try {
       printPacket({ rec: c, code, link, token: packetToken(nfts, nftLedger, c.bond), bond: bonds.find((b) => b.id === c.bond), from: open?.party || c.assignor,
-        issuer: issuerOf(c), site: window.location.origin, days: responseDays });
+        issuer: issuerOf(c), contact: issuers.find((i) => i.id === bonds.find((b) => b.id === c.bond)?.issuerId)?.contactEmail, site: window.location.origin, days: responseDays });
     } catch (e) { flash(e.message); }
   }
 

@@ -122,6 +122,30 @@ const me = (await st()).issuer;
 ok(me.signedInAs === "Owner", "the console knows who is signed in, for the packet's Sent by line");
 const signed = packetHtml({ rec: (await st()).reg[0], code: CODE, link: token, bond: (await st()).bonds[0], from: "Penson Trust", sentBy: me.signedInAs + " for Penson Trust", issuer: "Penson Trust", site: H });
 ok(/<footer>[^<]*Sent by Owner for Penson Trust/.test(signed) && /Penson Trust has assigned you/.test(signed), "the footer names the person sending it for the issuer; the issuer stays the assignor");
+{
+  ok((await st()).issuer.contactEmail === null, "an issuer starts with no contact email");
+  const cctx = await browser.newContext({ viewport: { width: 1200, height: 900 } });
+  await cctx.addCookies([{ name: jar[I].split("=")[0], value: jar[I].slice(jar[I].indexOf("=") + 1), url: I }]);
+  const con = await cctx.newPage();
+  await con.goto(I + "/");
+  await con.getByTestId("contact-email").waitFor({ timeout: 15000 });
+  ok(/none yet: packets can't be printed without one/.test(await con.getByTestId("contact-email").innerText()), "the console's header says there's no contact email yet, with a way to add it");
+  con.once("dialog", (d) => d.accept("questions@penson.test"));
+  await con.getByTestId("edit-contact-email").click();
+  await con.getByText("Questions to: questions@penson.test").waitFor({ timeout: 10000 }).catch(() => {});
+  ok(await con.getByText("Questions to: questions@penson.test").count() === 1, "added from the header, it shows there");
+  if (SHOTS) await con.screenshot({ path: SHOTS + "/contact-email.png" });
+  await cctx.close();
+  ok(/email address/.test(await call(I, "POST", "/api/issuer/contact-email", { issuer: issuerId, email: "not an email" }).then(() => "", (e) => e.message)), "something that isn't an email is refused");
+  await call(I, "POST", "/api/issuer/contact-email", { issuer: issuerId, email: " questions@penson.test " });
+  ok((await st()).issuer.contactEmail === "questions@penson.test", "the owner sets the contact email");
+  ok((await call(I, "GET", "/api/auth/me")).issuers[0].contactEmail === "questions@penson.test", "the account page has it");
+  const pub = await call(H, "GET", "/api/state");
+  ok(pub.issuers.find((i) => i.id === issuerId)?.contactEmail === "questions@penson.test", "it's public with the issuer, so assignors print it on their packets too");
+  const withMail = packetHtml({ rec: (await st()).reg[0], code: CODE, link: token, bond: (await st()).bonds[0], from: "Penson Trust", issuer: "Penson Trust", contact: "questions@penson.test", site: H });
+  ok(/Questions about this assignment: email <b>questions@penson.test<\/b>/.test(withMail) && /<footer>[^<]*Questions: questions@penson.test<\/footer>/.test(withMail),
+    "the packet prints the contact email, in Good to know and the footer");
+}
 ok(/@page \{ size: letter; margin: 0; \}/.test(signed), "no page margin, so the browser prints no about:blank header or footer");
 await browser.close();
 console.log(fails ? fails + " FAILED" : "ALL PASSED");

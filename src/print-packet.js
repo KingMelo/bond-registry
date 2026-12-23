@@ -33,13 +33,14 @@ const longDate = (d = new Date()) => d.toLocaleDateString("en-US", { month: "lon
  * bond:  the bond record (title, total), for the proportion
  * from:  who is sending it (the issuer for its own assignments, the assignor for an assign-out)
  * issuer: the issuer's name, for questions
+ * contact: the issuer's contact email, printed for questions
  * sentBy: who is sending it on the sender's behalf, e.g. "Jane Doe for Acme Trust" (defaults to from)
  * link:  the record's link token (from the registry), for its own page and the QR code
  * site:  the assignee portal's base URL
  * days:  the response period
  * token: the bond's token on the ledger, if it has one: { ledger, tokenId, url }
  */
-export function packetHtml({ rec, code, link, bond, from, issuer, sentBy, site = ASSIGNEE_SITE, days = 30, qr = "", token = null }) {
+export function packetHtml({ rec, code, link, bond, from, issuer, contact, sentBy, site = ASSIGNEE_SITE, days = 30, qr = "", token = null }) {
   const units = Math.floor(Number(rec.units || 0) / 100);
   const portal = site + "/assignee";
   const own = link ? assigneeLink(site, link) : portal;
@@ -106,6 +107,7 @@ export function packetHtml({ rec, code, link, bond, from, issuer, sentBy, site =
     <ol>${unitSteps.map((x) => `<li>${x}</li>`).join("")}</ol>` : ""}
     <h2>Good to know</h2>
     <ul>
+      ${contact ? `<li>Questions about this assignment: email <b>${esc(contact)}</b>.</li>` : ""}
       <li>Anyone can check this assignment without signing in: choose <b>Verify</b> at ${esc(portal)} and enter the assignment ID.
         You can check your copy of the instrument there too.</li>
       <li>Keep this letter private: the access code on it opens your assignment. Once you connect a wallet, every action is approved in Xaman from that wallet, so the letter alone can't change anything.</li>
@@ -114,7 +116,7 @@ export function packetHtml({ rec, code, link, bond, from, issuer, sentBy, site =
     <table class="keep">
       <tr><th>For your records:</th><td>Certified mail number</td><td class="blank"></td><td>Date received</td><td class="blank short"></td></tr>
     </table>
-    <footer>${esc(rec.id)} · Sent by ${esc(sentBy || from)} · Questions: ${esc(issuer)}</footer>
+    <footer>${esc(rec.id)} · Sent by ${esc(sentBy || from)} · Questions: ${esc(contact || issuer)}</footer>
   </section>`;
 
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(rec.id)} · Mailing packet</title>

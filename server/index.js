@@ -139,6 +139,7 @@ async function migrate() {
       alter table issuers add column if not exists reviewed_by text;
       -- The platform owner's own issuers skip both reviews.
       alter table issuers add column if not exists trusted boolean not null default false;
+      alter table issuers add column if not exists contact_email text;
       alter table users add column if not exists platform_role text;
       -- Wallets an issuer user signs in with, in place of the password: Xaman (xrpl), Stellar or
       -- Hedera. One user per wallet at a time; disconnecting one sets removed_at.
@@ -738,10 +739,10 @@ if (APP === "holder") {
     const filter = "b.review = 'approved' and b.issuer_id in (select id from issuers where status = any($1))";
     const [state, issuers] = await Promise.all([
       readState(filter, [PUBLIC_STATUSES]),
-      pool.query("select id, code, legal_name, status from issuers where status = any($1) order by code", [PUBLIC_STATUSES]),
+      pool.query("select id, code, legal_name, status, contact_email from issuers where status = any($1) order by code", [PUBLIC_STATUSES]),
     ]);
     res.json({ version: v, ...state,
-      issuers: issuers.rows.map((i) => ({ id: i.id, code: i.code, legalName: i.legal_name, status: i.status })) });
+      issuers: issuers.rows.map((i) => ({ id: i.id, code: i.code, legalName: i.legal_name, status: i.status, contactEmail: i.contact_email || null })) });
   }));
 
   // ---- holder sessions: the mailed access code opens one record for a while.
@@ -1603,7 +1604,7 @@ if (APP === "issuer") {
   async function membership(req, issuerId) {
     const u = await needUser(req);
     const r = await pool.query(
-      `select m.role, i.id, i.code, i.legal_name, i.status, i.trusted from memberships m join issuers i on i.id = m.issuer_id
+      `select m.role, i.id, i.code, i.legal_name, i.status, i.trusted, i.contact_email from memberships m join issuers i on i.id = m.issuer_id
        where m.user_id = $1 and m.issuer_id = $2`, [u.id, issuerId]);
     if (!r.rows[0]) throw new Reject(403, "You don't have access to this issuer.");
     return { user: u, ...r.rows[0] };
@@ -1649,12 +1650,12 @@ if (APP === "issuer") {
     const u = await currentUser(req);
     if (!u) return res.json({ user: null, issuers: [], wallets: walletOptions() });
     const iss = await pool.query(
-      `select i.id, i.code, i.legal_name, i.status, m.role from memberships m join issuers i on i.id = m.issuer_id
+      `select i.id, i.code, i.legal_name, i.status, i.contact_email, m.role from memberships m join issuers i on i.id = m.issuer_id
        where m.user_id = $1 order by i.code`, [u.id]);
     res.json({
       wallets: walletOptions(),
       user: { id: u.id, email: u.email, name: u.name, platformOwner: u.platform_role === "owner" },
-      issuers: iss.rows.map((i) => ({ id: i.id, code: i.code, legalName: i.legal_name, status: i.status, role: i.role })),
+      issuers: iss.rows.map((i) => ({ id: i.id, code: i.code, legalName: i.legal_name, status: i.status, role: i.role, contactEmail: i.contact_email || null })),
     });
   }));
 
@@ -1910,6 +1911,20 @@ if (APP === "issuer") {
     res.json({ ok: true, legalName: name });
   }));
 
+  // The issuer's contact email: by its owner. Printed on every mailing packet for questions, and
+  // public with the issuer's name, so assignors print it on the packets for their assign-outs too.
+  app.post("/api/issuer/contact-email", wrap(async (req, res) => {
+    const m = await membership(req, req.body?.issuer);
+    if (m.role !== "owner") throw new Reject(403, "Only the issuer's owner can change its contact email.");
+    const email = String(req.body?.email || "").trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) throw new Reject(400, "Enter an email address, like questions@example.com.");
+    await tx(async (c) => {
+      await c.query("update issuers set contact_email = $2 where id = $1", [m.id, email]);
+      await bump(c);
+    });
+    res.json({ ok: true, contactEmail: email });
+  }));
+
   /* ---- the register, scoped to one issuer ---- */
 
   app.get("/api/state", wrap(async (req, res) => {
@@ -1917,7 +1932,7 @@ if (APP === "issuer") {
     const v = await version(pool);
     if (req.query.since && Number(req.query.since) === v) return res.json({ version: v, unchanged: true });
     const state = await readState("b.issuer_id = $1", [m.id]);
-    res.json({ version: v, ...state, issuer: { id: m.id, code: m.code, legalName: m.legal_name, status: m.status, role: m.role, trusted: m.trusted, signedInAs: m.user.name } });
+    res.json({ version: v, ...state, issuer: { id: m.id, code: m.code, legalName: m.legal_name, status: m.status, role: m.role, trusted: m.trusted, signedInAs: m.user.name, contactEmail: m.contact_email || null } });
   }));
 
   app.post("/api/commit", wrap(async (req, res) => {

@@ -511,6 +511,8 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
   useEffect(() => { if (status) onIssuerStatus?.(status); }, [status]);
   const approved = status === "approved";
   const issuerName = issuerInfo?.legalName || "Issuer of record";
+  // Every packet prints the issuer's contact email for questions; the owner adds it on the account page.
+  const needContact = () => { if (!issuerInfo?.contactEmail) throw new Error("Add the issuer's contact email on the account page first (Questions to: add). Every mailing packet prints it."); };
   // The packet's "Sent by": the person signed in, administering for the issuer.
   const sentByFor = (isChild) => isChild ? undefined : issuerInfo?.signedInAs ? issuerInfo.signedInAs + " for " + issuerName : issuerName;
   const REVIEW_LABEL = { pending: "Waiting for platform review", rejected: "Not approved by the platform" };
@@ -1276,8 +1278,8 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
               const rec = sheet.rec || reg.find((x) => x.id === sheet.id);
               if (!rec) return flash("Open the record to print its packet.");
               if (!links[sheet.id]) return flash("Getting the assignee's link; try again in a moment.");
-              try { printPacket({ rec, code: sheet.passkey, link: links[sheet.id], token: packetToken(nfts, nftLedger, rec.bond), bond: bonds.find((b) => b.id === rec.bond),
-                from: rec.origin === "AssignOut" ? rec.assignor : issuerName, sentBy: sentByFor(rec.origin === "AssignOut"), issuer: issuerName, days: responseDays }); } catch (e) { flash(e.message); }
+              try { needContact(); printPacket({ rec, code: sheet.passkey, link: links[sheet.id], token: packetToken(nfts, nftLedger, rec.bond), bond: bonds.find((b) => b.id === rec.bond),
+                from: rec.origin === "AssignOut" ? rec.assignor : issuerName, sentBy: sentByFor(rec.origin === "AssignOut"), issuer: issuerName, contact: issuerInfo?.contactEmail, days: responseDays }); } catch (e) { flash(e.message); }
             }}>Print mailing packet</Button>
             <Button variant="quiet" onClick={() => setSheet(null)}>Done</Button>
           </div>
@@ -1410,8 +1412,8 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                       <div className="px-3 py-3 text-center" style={{ border: "2px solid " + T.ink, borderRadius: 2, background: T.white,
                         fontSize: 22, letterSpacing: "0.08em", color: T.ink, fontVariantNumeric: "tabular-nums", userSelect: "all" }}>{shownCodes[a.id]}</div>
                       <div className="mt-3">
-                        <Button onClick={() => { try { printPacket({ rec: a, code: shownCodes[a.id], link: links[a.id], token: packetToken(nfts, nftLedger, a.bond), bond: bonds.find((b) => b.id === a.bond),
-                          from: isChild ? a.assignor : issuerName, sentBy: sentByFor(isChild), issuer: issuerName, days: responseDays }); } catch (e) { flash(e.message); } }}>
+                        <Button onClick={() => { try { needContact(); printPacket({ rec: a, code: shownCodes[a.id], link: links[a.id], token: packetToken(nfts, nftLedger, a.bond), bond: bonds.find((b) => b.id === a.bond),
+                          from: isChild ? a.assignor : issuerName, sentBy: sentByFor(isChild), issuer: issuerName, contact: issuerInfo?.contactEmail, days: responseDays }); } catch (e) { flash(e.message); } }}>
                           Print mailing packet
                         </Button>
                       </div>
