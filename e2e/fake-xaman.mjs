@@ -19,8 +19,8 @@ export async function startFakeXaman(port) {
       if (path.startsWith("payload/")) {
         const uuid = path.slice(8), p = payloads.get(uuid);
         if (!p) return send({ error: "nf" }, 404);
-        return send({ meta: { uuid, resolved: p.signed, signed: p.signed, cancelled: false, expired: false },
-          payload: { tx_type: p.txjson?.TransactionType }, response: { account: p.signed ? p.account : null }, custom_meta: { identifier: p.identifier } });
+        return send({ meta: { uuid, resolved: p.signed || !!p.expired, signed: p.signed, cancelled: false, expired: !!p.expired },
+          payload: { tx_type: p.txjson?.TransactionType }, response: { account: p.signed ? p.account : null, txid: p.signed ? p.txid || null : null }, custom_meta: { identifier: p.identifier } });
       }
       send({ error: "unknown" }, 404);
     });
@@ -29,7 +29,9 @@ export async function startFakeXaman(port) {
   return {
     env: { XAMAN_API_URL: `http://127.0.0.1:${port}/api/v1/platform`, XAMAN_API_KEY: "k", XAMAN_API_SECRET: "s" },
     payloads,
-    approve: (uuid, account) => Object.assign(payloads.get(uuid), { signed: true, account }),
+    // A transaction is signed and submitted in the app; `txid` is its hash on the ledger.
+    approve: (uuid, account, txid) => Object.assign(payloads.get(uuid), { signed: true, account, txid }),
+    expire: (uuid) => Object.assign(payloads.get(uuid), { expired: true }),
     close: () => server.close(),
   };
 }

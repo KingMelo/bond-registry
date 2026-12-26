@@ -59,7 +59,7 @@ const procs = [];
 process.on("exit", () => procs.forEach((c) => c.kill()));
 const xaman = await startFakeXaman(5039);
 process.on("exit", () => xaman.close());
-const env = { ...process.env, ...xaman.env, DATABASE_URL: DB, PASSKEY_PEPPER: "x", TOKEN_MODEL: "units", XRPL_NFTS: "testnet", STELLAR_NFTS: "testnet", TOKEN_SYNC_MS: "8000",
+const env = { ...process.env, ...xaman.env, DATABASE_URL: DB, PASSKEY_PEPPER: "x", TOKEN_MODEL: "units", TOKEN_SIGNER: "registry", XRPL_NFTS: "testnet", STELLAR_NFTS: "testnet", TOKEN_SYNC_MS: "8000",
   HOLDER_RP_ID: "holder.test", HOLDER_ORIGIN: "https://holder.test", ASSIGNEE_URL: "https://registry.example",
   NODE_USE_ENV_PROXY: "1", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost", NODE_NO_WARNINGS: "1" };
 const start = (app, port) => new Promise((res, rej) => {
@@ -130,7 +130,7 @@ ok(!!(await until("the register sees them in W", async () => (await held(R, "xrp
   "the 170,000 units are in the holder's wallet, and the register knows it");
 
 // 3. The holder sends 500 units to X from their wallet: a new record for X.
-ok(await xsend(W, { TransactionType: "Payment", Destination: X.classicAddress, Amount: { mpt_issuance_id: mpt, value: "500" } }) === "tesSUCCESS", "W sends 500 units to X");
+{ const r = await xsend(W, { TransactionType: "Payment", Destination: X.classicAddress, Amount: { mpt_issuance_id: mpt, value: "500" } }); ok(r === "tesSUCCESS", "W sends 500 units to X (" + r + ")"); }
 const child = await until("a record for X", async () => psql(`select id from assignments where data->>'origin' = 'LedgerTransfer' and data->>'party' = 'Wallet ${X.classicAddress}'`));
 ok(units(child) === 50000 && units(R) === 16950000 && psql(`select data->>'parent' from assignments where id = '${child}'`) === R, "X's record holds $500.00 from A00001, which keeps $169,500.00");
 ok(psql(`select count(*) from sealed_codes where id = '${child}'`) === "1", "the new record has its own access code, sealed for the issuer");

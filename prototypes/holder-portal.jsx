@@ -524,6 +524,9 @@ function nftRows(nfts, ledger, ref, amountNow) {
 
 function HolderUnits({ rec, nfts, ledger, token, flash }) {
   const held = (nfts || []).filter((x) => x.ref === rec.id && x.kind === "record" && x.units > 0);
+  // Signed by the issuer: units reach the wallet once the issuer approves sending them, in Xaman.
+  const byIssuer = ledger.signer === "issuer";
+  const waitingGive = (nfts || []).flatMap((x) => (x.ref === rec.id && x.kind === "record" ? x.waiting || [] : [])).find((w) => w.kind === "give");
   const [me, setMe] = useState(null);
   const [wallet, setWallet] = useState("");
   const [choice, setChoice] = useState("");
@@ -556,14 +559,19 @@ function HolderUnits({ rec, nfts, ledger, token, flash }) {
       </p>
       <Rows data={[
         ...(held.length ? held.map((h) => ["Units", Number(h.units).toLocaleString("en-US") + (h.heldByRegistry ? ", held for you by the registry" : ", in " + short(h.address))])
-          : [["Units", "Issued once your assignment takes effect"]]),
+          : [["Units", byIssuer && rec.status === "Accepted" ? (waitingGive ? Number(waitingGive.units).toLocaleString("en-US") + " on their way to " + short(waitingGive.address) + ", waiting for the issuer's approval"
+            : "Not on the ledger yet: the issuer sends them to your wallet") : "Issued once your assignment takes effect"]]),
         (me?.connected || me?.wallet) && ["Your wallet", me.connected || me.wallet],
         bondToken && ["Token", <a href={bondToken.url} target="_blank" rel="noreferrer" style={linkStyle}>{short(bondToken.tokenId)}</a>],
       ]} />
-      {(me?.wallet || me?.connected) && held.some((h) => h.heldByRegistry) && rec.status === "Accepted" && at === "xrpl" && (
+      {byIssuer && waitingGive && rec.status === "Accepted" && (
+        <div className="mt-3" data-testid="units-waiting" style={{ fontSize: 13, color: T.ink, lineHeight: 1.6 }}>
+          Your wallet has the token. The issuer approves each transaction on the ledger in Xaman; your units arrive once they approve sending them.
+        </div>)}
+      {(me?.wallet || me?.connected) && (byIssuer ? !held.length && !waitingGive : held.some((h) => h.heldByRegistry)) && rec.status === "Accepted" && at === "xrpl" && (
         <div className="mt-3" data-testid="add-token">
           <div style={{ fontSize: 13, color: T.ink, lineHeight: 1.6 }}>
-            Your units go to {short(me.connected || me.wallet)} once it has added the bond's token. Add it in Xaman with one approval; the registry sends the units within a minute or two.
+            Your units go to {short(me.connected || me.wallet)} once it has added the bond's token. Add it in Xaman with one approval; {byIssuer ? "the issuer then approves sending your units." : "the registry sends the units within a minute or two."}
           </div>
           {ledger.xaman !== false && !addReq && (
             <div className="mt-2"><Button disabled={busy} onClick={async () => {
@@ -572,7 +580,7 @@ function HolderUnits({ rec, nfts, ledger, token, flash }) {
             }}>{busy ? "Opening Xaman…" : "Add the token in Xaman"}</Button></div>)}
           {addReq && (
             <XamanRequest req={addReq} token={token} title="Add the token in Xaman" check={(uuid) => api.holderAddTokenCheck(token, uuid)}
-              onSigned={() => { setAddReq(null); flash("Added. The registry sends your units to your wallet within a minute or two."); setTimeout(load, 4000); }}
+              onSigned={() => { setAddReq(null); flash(byIssuer ? "Added. Your units are sent once the issuer approves it." : "Added. The registry sends your units to your wallet within a minute or two."); setTimeout(load, 4000); }}
               onCancel={() => setAddReq(null)}>
               Approve it in Xaman from {short(me.connected || me.wallet)}. It adds the token for {rec.bond} to your wallet so your units can be sent there; it moves nothing out of it.
             </XamanRequest>)}

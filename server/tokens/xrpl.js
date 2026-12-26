@@ -115,16 +115,41 @@ export async function txState(hash) {
 const memos = (memo) => (memo ? [{ Memo: { MemoType: hex("bond-registry/anchor/v1"), MemoFormat: hex("application/json"), MemoData: hex(memo) } }] : []);
 const amount = (id, n) => ({ mpt_issuance_id: id, value: String(n) });
 
-/** A new MPT issuance for a bond: whole units, transferable, lockable and clawback-able by the registry.
-    Its metadata names the bond; its memo anchors the bond's fingerprints. Returns { tokenId, hash }. */
+/** The transactions, unsigned: whoever holds the account's key signs them (the registry's own key,
+    or the issuer in Xaman). */
+export const txs = {
+  /** A new MPT issuance for a bond: whole units, transferable, lockable and clawback-able by its issuer.
+      Its metadata names the bond; its memo anchors the bond's fingerprints. */
+  create({ bond, title, anchor, issuerName }) {
+    const meta = JSON.stringify({ t: bond.replace(/[^A-Z0-9]/gi, "").slice(-6).toUpperCase(), n: (title || "Bond " + bond).slice(0, 80), d: "Units of bond " + bond + ", one per dollar.",
+      i: REGISTRY + "/nft-bond.png", ac: "rwa", as: "other", in: issuerName || "Bond Interest Registry", us: [{ u: REGISTRY + "/assignee#verify", c: "website", t: "Verify on the register" }] });
+    return { TransactionType: "MPTokenIssuanceCreate", AssetScale: 0,
+      Flags: xrpl.MPTokenIssuanceCreateFlags.tfMPTCanLock | xrpl.MPTokenIssuanceCreateFlags.tfMPTCanTransfer | xrpl.MPTokenIssuanceCreateFlags.tfMPTCanTrade
+        | xrpl.MPTokenIssuanceCreateFlags.tfMPTCanClawback,
+      MPTokenMetadata: hex(meta).slice(0, 2048), Memos: memos(anchor) };
+  },
+  give: (id, to, n, memo) => ({ TransactionType: "Payment", Destination: to, Amount: amount(id, n), Memos: memos(memo) }),
+  take: (id, from, n, memo) => ({ TransactionType: "Clawback", Amount: amount(id, n), Holder: from, Memos: memos(memo) }),
+};
+
+/** Whether a validated transaction is the one asked for: same account, type, token, amount and counterparty.
+    Returns "ok", "failed" (it got in, but failed or differs), or "pending"/"gone". */
+export async function txMatches(hash, account, want) {
+  const t = await rpc("tx", { transaction: hash }).catch(() => null);
+  if (!t?.validated) return t?.error === "txnNotFound" && t.searched_all !== false ? "gone" : "pending";
+  const tx = t.tx_json || t;
+  if (t.meta?.TransactionResult !== "tesSUCCESS" || tx.Account !== account || tx.TransactionType !== want.TransactionType) return "failed";
+  if (want.Amount && (String(tx.Amount?.mpt_issuance_id).toUpperCase() !== String(want.Amount.mpt_issuance_id).toUpperCase()
+    || String((t.meta.delivered_amount || tx.Amount)?.value) !== String(want.Amount.value))) return "failed";
+  if (want.Destination && tx.Destination !== want.Destination) return "failed";
+  if (want.Holder && tx.Holder !== want.Holder) return "failed";
+  return "ok";
+}
+
+/** A new MPT issuance for a bond, signed with the registry's own key. Returns { tokenId, hash }. */
 export async function createToken({ bond, title, anchor }, onSigned) {
   await setup();
-  const meta = JSON.stringify({ t: bond.replace(/[^A-Z0-9]/gi, "").slice(-6).toUpperCase(), n: (title || "Bond " + bond).slice(0, 80), d: "Units of bond " + bond + ", one per dollar.",
-    i: REGISTRY + "/nft-bond.png", ac: "rwa", as: "other", in: "Bond Interest Registry", us: [{ u: REGISTRY + "/assignee#verify", c: "website", t: "Verify on the register" }] });
-  const r = await submit(keys.issuer, { TransactionType: "MPTokenIssuanceCreate", AssetScale: 0,
-    Flags: xrpl.MPTokenIssuanceCreateFlags.tfMPTCanLock | xrpl.MPTokenIssuanceCreateFlags.tfMPTCanTransfer | xrpl.MPTokenIssuanceCreateFlags.tfMPTCanTrade
-      | xrpl.MPTokenIssuanceCreateFlags.tfMPTCanClawback,
-    MPTokenMetadata: hex(meta).slice(0, 2048), Memos: memos(anchor) }, onSigned);
+  const r = await submit(keys.issuer, txs.create({ bond, title, anchor }), onSigned);
   return { tokenId: r.meta.mpt_issuance_id || idFrom(r.meta), hash: r.hash };
 }
 function idFrom(meta) {
@@ -134,9 +159,19 @@ function idFrom(meta) {
   const seq = Buffer.alloc(4); seq.writeUInt32BE(Number(f.Sequence));
   return (seq.toString("hex") + Buffer.from(xrpl.decodeAccountID(f.Issuer)).toString("hex")).toUpperCase();
 }
-export async function tokenFromCreate(hash) {
+export async function tokenFromCreate(hash, _bond, account) {
   const t = await rpc("tx", { transaction: hash });
-  return t?.validated && t.meta?.TransactionResult === "tesSUCCESS" ? t.meta.mpt_issuance_id || idFrom(t.meta) : null;
+  if (account && (t.tx_json || t)?.Account !== account) return null;
+  return t?.validated && t.meta?.TransactionResult === "tesSUCCESS" && (t.tx_json || t).TransactionType === "MPTokenIssuanceCreate" ? t.meta.mpt_issuance_id || idFrom(t.meta) : null;
+}
+/** An account's XRP: balance, and what's spare above its reserves. */
+export async function fundsOf(address) {
+  const [srv, a] = await Promise.all([rpc("server_info"), rpc("account_info", { account: address, ledger_index: "validated" })]);
+  if (a.error) return { address, balance: 0, spare: 0, low: true, unit: coin, missing: true };
+  const v = srv.info?.validated_ledger || {};
+  const base = Number(v.reserve_base_xrp ?? 1), inc = Number(v.reserve_inc_xrp ?? 0.2);
+  const bal = Number(a.account_data.Balance || 0) / 1e6, spare = bal - base - inc * Number(a.account_data.OwnerCount || 0);
+  return { address, balance: bal, spare, low: spare < LOW, unit: coin };
 }
 
 /** The vault opts in to a token, so the registry can hold units for holders without a wallet. */
@@ -157,12 +192,12 @@ export async function balanceOf(id, address) { const h = await holding(id, addre
 /** Units from the issuing account to `to` (an issue creates them). */
 export async function give(id, to, n, memo, onSigned) {
   await setup();
-  return submit(keys.issuer, { TransactionType: "Payment", Destination: to, Amount: amount(id, n), Memos: memos(memo) }, onSigned);
+  return submit(keys.issuer, txs.give(id, to, n, memo), onSigned);
 }
 /** Units taken back from `from` (clawed back, which destroys them). */
 export async function take(id, from, n, memo, onSigned) {
   await setup();
-  return submit(keys.issuer, { TransactionType: "Clawback", Amount: amount(id, n), Holder: from, Memos: memos(memo) }, onSigned);
+  return submit(keys.issuer, txs.take(id, from, n, memo), onSigned);
 }
 
 /** What `address` sent of this token since `cursor` (a ledger index), oldest first:

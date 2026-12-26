@@ -339,6 +339,116 @@ function WalletReset({ a, issuerId, reload, flash }) {
   );
 }
 
+/** A request open in Xaman: its QR code and link, checked every couple of seconds until it's answered. */
+function XamanAsk({ req, title, children, check, onDone, onClose }) {
+  const [state, setState] = useState("pending");
+  useEffect(() => {
+    let stop = false, t;
+    const tick = async () => {
+      if (stop) return;
+      const r = await check().catch(() => ({ state: "pending" }));
+      if (stop) return;
+      if (r.state === "signed") { stop = true; return onDone(r); }
+      if (r.state !== "pending") { stop = true; return setState(r.state); }
+      t = setTimeout(tick, 2000);
+    };
+    t = setTimeout(tick, 1500);
+    return () => { stop = true; clearTimeout(t); };
+  }, [req.uuid]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div role="dialog" aria-modal="true" aria-label={title} data-testid="xaman-ask" style={{ position: "fixed", inset: 0, zIndex: 1000, background: "rgba(20,24,30,0.55)",
+      display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+      <div style={{ background: T.white, borderRadius: 3, maxWidth: 420, width: "100%", padding: "20px 20px 16px", fontFamily: sans, boxShadow: "0 8px 30px rgba(0,0,0,0.25)" }}>
+        <div style={{ fontFamily: serif, fontSize: 21, color: T.ink, marginBottom: 6 }}>{title}</div>
+        <div style={{ fontSize: 14, color: T.inkSoft, lineHeight: 1.55, marginBottom: 12 }}>{children}</div>
+        {state === "pending" ? (
+          <div className="flex gap-4 items-center flex-wrap">
+            <img src={req.qrPng || req.qr} alt="Scan with Xaman" width={160} height={160} />
+            <div style={{ fontSize: 13, color: T.ink, lineHeight: 1.6 }}>Scan this with Xaman, or <a href={req.link} target="_blank" rel="noreferrer" style={linkCss}>open the request</a> on this device.<br />This closes once it's approved.</div>
+          </div>
+        ) : <Note kind="caution">The request was {state} in Xaman. Nothing was changed.</Note>}
+        <div className="mt-4"><Button variant="quiet" onClick={onClose}>{state === "pending" ? "Close" : "OK"}</Button></div>
+      </div>
+    </div>
+  );
+}
+
+/** The ledger, signed by the issuer: its own XRP wallet issues its bonds' tokens, and every
+ *  transaction (creating a token, sending units, taking them back) waits here for its approval in Xaman. */
+function LedgerTab({ issuerId, flash, reload, onCount }) {
+  const [led, setLed] = useState(null);
+  const [ask, setAsk] = useState(null); // { req, op } or { req, wallet: true }
+  const [busy, setBusy] = useState("");
+  const load = () => api.issuerLedger(issuerId).then((r) => { setLed(r); onCount?.(r.waiting?.filter((o) => o.state !== "failed").length || 0); }).catch(() => {});
+  useEffect(() => { load(); const t = setInterval(load, 10000); return () => clearInterval(t); }, [issuerId]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!led) return <div style={{ color: T.inkSoft, fontSize: 14 }}>Loading…</div>;
+  const open = (led.waiting || []).filter((o) => o.state !== "failed"), failed = (led.waiting || []).filter((o) => o.state === "failed");
+  const approve = async (op) => {
+    setBusy(op.id);
+    try { setAsk({ req: await api.issuerLedgerAsk(issuerId, op.id), op }); } catch (e) { flash(e.message); } finally { setBusy(""); }
+  };
+  const chooseWallet = async () => {
+    setBusy("wallet");
+    try { setAsk({ req: await api.issuerLedgerWalletStart(issuerId), wallet: true }); } catch (e) { flash(e.message); } finally { setBusy(""); }
+  };
+  const net = led.network === "mainnet" ? "XRP Ledger" : "XRP Ledger testnet";
+  return (
+    <div data-testid="ledger-tab">
+      <div style={{ fontFamily: serif, fontSize: 24, color: T.ink, marginBottom: 6 }}>Ledger</div>
+      <p style={{ fontSize: 14, color: T.inkSoft, lineHeight: 1.6, marginBottom: 14, maxWidth: 640 }}>
+        Your bonds' tokens are issued from your own wallet on the {net}, and you approve every transaction in Xaman.
+        The registry holds no key: nothing reaches the ledger until you approve it. Assignees' own transfers between
+        wallets need no approval; the register follows them.
+      </p>
+      <Rows data={[
+        ["Issuing wallet", led.account ? <span data-testid="issuing-wallet" style={{ fontFamily: "ui-monospace, monospace", fontSize: 13 }}>{led.account}</span> : "Not chosen yet"],
+        led.account && ["XRP to spare", led.funds ? <span style={{ color: led.funds.low ? T.red : T.ink }}>
+          {led.funds.missing ? "The wallet isn't on the ledger yet: send it some XRP." : Number(led.funds.spare).toFixed(2) + " XRP" + (led.funds.low ? ". Add XRP to it to keep issuing." : "")}</span> : "Checking…"],
+      ].filter(Boolean)} />
+      {led.canSet && (
+        <div className="mt-3">
+          <Button variant={led.account ? "quiet" : undefined} disabled={busy === "wallet" || !led.xaman} onClick={chooseWallet}>
+            {busy === "wallet" ? "Opening Xaman…" : led.account ? "Use a different wallet" : "Choose your wallet with Xaman"}</Button>
+          <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 6, lineHeight: 1.5 }}>
+            Sign in with the wallet in Xaman to prove it's yours. It needs a little XRP for the ledger's reserves (about 0.2 XRP for each token) and fees.
+            {led.account ? " Tokens already made stay with the wallet that issued them." : ""}</div>
+        </div>
+      )}
+
+      <div style={{ fontFamily: serif, fontSize: 18, color: T.ink, margin: "24px 0 10px" }}>Waiting for your approval</div>
+      {!open.length && <div className="px-3 py-4" style={{ border: "1px solid " + T.rule, borderRadius: 2, fontSize: 14, color: T.inkSoft }}>
+        {led.account ? "Nothing is waiting." : "Choose your wallet first: the bonds' tokens are made from it."}</div>}
+      {open.map((o) => (
+        <div key={o.id} className="px-3 py-3 mb-2" data-testid="ledger-op" style={{ border: "1px solid " + T.rule, borderRadius: 2, background: T.white }}>
+          <div style={{ fontSize: 14, color: T.ink, lineHeight: 1.5, wordBreak: "break-word" }}>{o.says}</div>
+          <div className="flex justify-between items-center gap-3 mt-2 flex-wrap">
+            <span style={{ fontSize: 12, color: T.inkSoft }}>
+              {o.state === "pending" ? "Approved. Waiting for the ledger to confirm it…" : o.state === "requested" ? "Sent to Xaman, not approved yet" : "Waiting for you"}</span>
+            {o.state !== "pending" && <Button disabled={busy === o.id || !led.xaman} onClick={() => approve(o)}>{busy === o.id ? "Opening Xaman…" : "Approve in Xaman"}</Button>}
+          </div>
+        </div>
+      ))}
+      {failed.length > 0 && (
+        <div className="mt-4">
+          <div style={{ fontSize: 13, color: T.inkSoft, marginBottom: 6 }}>Didn't go through (the last 7 days). Each is asked for again if it's still needed.</div>
+          {failed.map((o) => <div key={o.id} style={{ fontSize: 12, color: T.inkSoft, lineHeight: 1.5 }}>{o.says}: {o.error}</div>)}
+        </div>
+      )}
+
+      {ask && (
+        <XamanAsk req={ask.req} title={ask.wallet ? "Choose your wallet in Xaman" : "Approve in Xaman"}
+          check={() => (ask.wallet ? api.issuerLedgerWalletFinish(issuerId, ask.req.uuid) : api.issuerLedgerAnswer(issuerId, ask.op.id))}
+          onDone={(r) => { setAsk(null); load(); reload?.();
+            flash(ask.wallet ? "Your wallet " + r.account + " now issues your bonds' tokens." : "Approved. The ledger confirms it in a few seconds."); }}
+          onClose={() => { setAsk(null); load(); }}>
+          {ask.wallet ? "Sign in with the wallet you'll issue tokens from. It only proves the wallet is yours; nothing is sent."
+            : <>{ask.op.says}. Approve it from your issuing wallet {ask.op.account}.</>}
+        </XamanAsk>
+      )}
+    </div>
+  );
+}
+
 /** A record's own link on the assignee portal: random, so nobody reaches its sign-in by guessing a record number. */
 function RecordLink({ issuerId, id, links, setLinks, flash }) {
   const link = links[id];
@@ -500,6 +610,13 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
   const [pickedBond, setActiveBond] = useState(null);
   const activeBond = bonds.some((b) => b.id === pickedBond) ? pickedBond : bonds[0]?.id || null;
   const [tab, setTab] = useState("bonds");
+  const [ledgerWaiting, setLedgerWaiting] = useState(0);
+  // How many ledger transactions wait for the issuer's approval, for the tab and the banner.
+  useEffect(() => {
+    if (nftLedger?.signer !== "issuer") return;
+    const get = () => api.issuerLedger(issuerId).then((r) => setLedgerWaiting(r.waiting?.filter((o) => o.state !== "failed").length || 0)).catch(() => {});
+    get(); const t = setInterval(get, 30000); return () => clearInterval(t);
+  }, [issuerId, nftLedger?.signer]); // eslint-disable-line react-hooks/exhaustive-deps
   const [sheet, setSheet] = useState(null);
   const [toast, setToast] = useState("");
 
@@ -832,7 +949,9 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
 
   if (!ready) return <Loading error={error} />;
 
+  const byIssuer = nftLedger?.signer === "issuer";
   const tabs = [["bonds", "Bonds"], ["records", "Records"], ["log", "Log"],
+    ...(byIssuer ? [["ledger", ledgerWaiting ? "Ledger (" + ledgerWaiting + ")" : "Ledger"]] : []),
     ...extraTabs.map(([k, l]) => [k, l])];
   const extra = extraTabs.find(([k]) => k === tab);
   const needsBond = ["issue", "records", "log"].includes(tab) && !bond;
@@ -908,6 +1027,13 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
         )}
 
         {extra && extra[2]()}
+
+        {byIssuer && tab === "ledger" && <LedgerTab issuerId={issuerId} flash={flash} reload={reload} onCount={setLedgerWaiting} />}
+        {byIssuer && tab !== "ledger" && ledgerWaiting > 0 && (
+          <div className="mb-5" data-testid="ledger-waiting"><Note kind="caution">
+            {ledgerWaiting} ledger {ledgerWaiting === 1 ? "transaction is" : "transactions are"} waiting for your approval in Xaman.{" "}
+            <TextBtn onClick={() => setTab("ledger")}>Open the Ledger tab</TextBtn></Note></div>
+        )}
 
         {/* ============ bonds ============ */}
         {tab === "bonds" && (
@@ -1174,6 +1300,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                       {" · " + Number(n.outstanding || 0).toLocaleString("en-US") + " units outstanding"}
                       {n.txUrl && <> · <a href={n.txUrl} target="_blank" rel="noreferrer" style={linkCss}>fingerprints anchored</a></>}
                       {n.error && <span style={{ display: "block", color: T.red, fontSize: 12 }}>{n.error}</span>}</span>
+                    : nftLedger.signer === "issuer" ? "Not made yet: waiting for your approval in Xaman (Ledger tab)"
                     : !nftLedger.ledgers[l].ready ? "Not issued: the registry's key for " + LEDGER_LONG[l] + " isn't set" : n?.error ? "Not made yet: " + n.error : "Being made…"];
                 }) : []),
                 ...(nftLedger && nftLedger.model !== "units" && bond.review === "approved" ? Object.keys(nftLedger.ledgers || { xrpl: 1 }).map((l) => {

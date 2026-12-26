@@ -140,6 +140,9 @@ async function migrate() {
       -- The platform owner's own issuers skip both reviews.
       alter table issuers add column if not exists trusted boolean not null default false;
       alter table issuers add column if not exists contact_email text;
+      -- The issuer's own XRP wallet: its bonds' tokens are issued from it, and it signs every ledger
+      -- transaction in Xaman. The registry holds no key for it.
+      alter table issuers add column if not exists xrpl_account text;
       alter table users add column if not exists platform_role text;
       -- Wallets an issuer user signs in with, in place of the password: Xaman (xrpl), Stellar or
       -- Hedera. One user per wallet at a time; disconnecting one sets removed_at.
@@ -2028,6 +2031,72 @@ if (APP === "issuer") {
       await bump(c);
     });
     res.json({ ok: true, contactEmail: email });
+  }));
+
+  /* ---- the ledger, signed by the issuer in Xaman ---- */
+
+  const ledgerTag = (what) => crypto.createHmac("sha256", sha256("issuer-ledger:" + PEPPER + process.env.DATABASE_URL)).update("ledger|" + what).digest("hex").slice(0, 24);
+  const needUnitsByIssuer = () => {
+    if (!tokens.enabled || tokens.signer !== "issuer") throw new Reject(404, "The issuer doesn't sign ledger transactions on this registry.");
+    if (!xaman.configured()) throw new Reject(404, "Xaman isn't set up on this site yet.");
+  };
+  // The issuer's wallet, the transactions waiting for its approval, and its spare XRP.
+  app.post("/api/issuer/ledger", wrap(async (req, res) => {
+    const m = await membership(req, req.body?.issuer);
+    if (!tokens.enabled || tokens.signer !== "issuer") return res.json({ signer: tokens.enabled ? tokens.signer : null });
+    const account = (await pool.query("select xrpl_account from issuers where id = $1", [m.id])).rows[0]?.xrpl_account || null;
+    res.json({ signer: "issuer", network: tokens.ledgers.includes("xrpl") ? (await tokens.info()).ledgers.xrpl?.network : null, account,
+      funds: await tokens.issuerFunds(pool, account), waiting: await tokens.waitingFor(pool, m.id), canSet: m.role === "owner", xaman: xaman.configured() });
+  }));
+  // Choosing the issuing wallet: the owner signs in with it in Xaman, which proves it's theirs.
+  app.post("/api/issuer/ledger/wallet/start", wrap(async (req, res) => {
+    const m = await membership(req, req.body?.issuer);
+    if (m.role !== "owner") throw new Reject(403, "Only the issuer's owner can choose its wallet.");
+    needUnitsByIssuer();
+    try {
+      const r = await xaman.createSignIn({ identifier: ledgerTag(m.id) + "." + crypto.randomBytes(4).toString("hex"),
+        instruction: "Bond Interest Registry: use this wallet to issue " + m.legal_name + "'s bond tokens. You'll approve each transaction in Xaman.", expireMinutes: 10 });
+      res.json({ uuid: r.uuid, link: r.link, qrPng: r.qrPng });
+    } catch (e) { throw new Reject(502, e.message); }
+  }));
+  app.post("/api/issuer/ledger/wallet/finish", wrap(async (req, res) => {
+    const m = await membership(req, req.body?.issuer);
+    if (m.role !== "owner") throw new Reject(403, "Only the issuer's owner can choose its wallet.");
+    needUnitsByIssuer();
+    let r;
+    try { r = await xaman.readSignIn(String(req.body?.uuid || "")); } catch (e) { throw new Reject(502, e.message); }
+    if (r.state === "pending") return res.json({ state: "pending" });
+    if (r.state !== "signed") return res.json({ state: r.state });
+    if (String(r.identifier || "").split(".")[0] !== ledgerTag(m.id)) throw new Reject(409, "That Xaman request was for something else. Start again.");
+    const fresh = await pool.query("insert into holder_approvals (uuid) values ($1) on conflict do nothing", [String(req.body.uuid)]);
+    if (!fresh.rowCount) throw new Reject(409, "That Xaman request has already been used. Start again.");
+    const bondIds = await tx(async (c) => {
+      await c.query("update issuers set xrpl_account = $2 where id = $1", [m.id, r.account]);
+      const ids = (await c.query("select id from bonds where issuer_id = $1", [m.id])).rows.map((x) => x.id);
+      for (const id of ids) {
+        await c.query("insert into events (eid, bond, assignment, data) values ($1, $2, null, $3)", [crypto.randomUUID(), id,
+          { bond: id, id: null, t: stampNow(), ev: "IssuingWalletSet", actor: "ISSUER", ref: "XRP Ledger " + r.account }]);
+        await tokens.requestSync(c, id);
+      }
+      await bump(c);
+      return ids;
+    });
+    for (const id of bondIds) tokens.syncBond(id).catch((e) => console.error("Tokens: syncing", id, "-", e.message));
+    res.json({ state: "signed", account: r.account });
+  }));
+  // One waiting transaction, sent to the issuer's Xaman; and whether it's been approved.
+  app.post("/api/issuer/ledger/ask", wrap(async (req, res) => {
+    const m = await membership(req, req.body?.issuer);
+    if (m.status !== "approved") throw new Reject(403, "This issuer can't change anything right now.");
+    needUnitsByIssuer();
+    try { res.json(await tokens.askIssuer(pool, m.id, String(req.body?.id || ""))); }
+    catch (e) { throw new Reject(e.status || 502, e.message); }
+  }));
+  app.post("/api/issuer/ledger/answer", wrap(async (req, res) => {
+    const m = await membership(req, req.body?.issuer);
+    needUnitsByIssuer();
+    try { res.json(await tokens.issuerAnswer(pool, m.id, String(req.body?.id || ""))); }
+    catch (e) { throw new Reject(e.status || 502, e.message); }
   }));
 
   /* ---- the register, scoped to one issuer ---- */

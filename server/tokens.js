@@ -22,6 +22,7 @@ import crypto from "node:crypto";
 import * as xrpl from "./tokens/xrpl.js";
 import * as stellar from "./tokens/stellar.js";
 import * as hedera from "./tokens/hedera.js";
+import * as xaman from "./xaman.js";
 import { LEDGERS, LEDGER_NAME, NOT_YET, CLOSED, bondAnchor, recordAnchor } from "./nft-common.js";
 
 export { LEDGER_NAME };
@@ -31,6 +32,11 @@ export const ledgers = LEDGERS.filter((l) => MODS[l].enabled);
 export const enabled = String(process.env.TOKEN_MODEL || "").trim().toLowerCase() === "units" && ledgers.length > 0;
 export const DEFAULT = ledgers.includes(process.env.TOKEN_DEFAULT_LEDGER || process.env.NFT_DEFAULT_LEDGER) ? (process.env.TOKEN_DEFAULT_LEDGER || process.env.NFT_DEFAULT_LEDGER) : ledgers[0] || "xrpl";
 export const ledgerFor = (chosen) => (ledgers.includes(chosen) ? chosen : DEFAULT);
+// Who signs the ledger's transactions: the issuer, in Xaman, from its own wallet (the default: the
+// registry holds no key and every transaction waits for the issuer's approval), or the registry,
+// with its own accounts (TOKEN_SIGNER=registry; testnet tooling).
+export const signer = String(process.env.TOKEN_SIGNER || "issuer").trim().toLowerCase() === "registry" ? "registry" : "issuer";
+const BY_ISSUER = signer === "issuer";
 const SYNC_MS = Number(process.env.TOKEN_SYNC_MS || process.env.XRPL_SYNC_MS || 60_000);
 const net = (l) => MODS[l].network;
 const dollars = (cents) => Math.floor(Number(cents || 0) / 100);
@@ -54,12 +60,21 @@ export const SCHEMA = `
     primary key (ledger, network, token_id, address));
   create table if not exists token_seen (
     ledger text not null, network text not null, hash text not null, receiver text not null, primary key (ledger, network, hash, receiver));
+  -- Signed by the issuer: the account a bond's token is issued from, and each transaction waiting for
+  -- its approval in Xaman (awaiting → requested → pending → done).
+  alter table token_assets add column if not exists account text;
+  alter table token_ops add column if not exists account text;
+  alter table token_ops add column if not exists txjson text;
+  alter table token_ops add column if not exists payload text;
+  alter table token_ops add column if not exists link text;
+  alter table token_ops add column if not exists qr text;
+  alter table token_ops add column if not exists requested_at timestamptz;
 `;
 
 export class TokenError extends Error { constructor(m, status = 502) { super(m); this.status = status; } }
 let deps = null; // { pool, seal, unseal, bump, event, dayLabel, openAccess }
 export function init(d) { deps = d; for (const l of ledgers) MODS[l].init(d); }
-const canIssue = (l) => l !== "hedera" || hedera.canSign;
+const canIssue = (l) => (BY_ISSUER ? l === "xrpl" : l !== "hedera" || hedera.canSign);
 
 /* ---------------- notes the console shows ---------------- */
 
@@ -72,7 +87,7 @@ const clearRecord = (ref) => deps.pool.query("update xrpl_nft_refs set last_erro
 /* ---------------- each bond's token ---------------- */
 
 async function bondRow(c, bondId) {
-  return (await c.query(`select b.data, b.review, i.status from bonds b join issuers i on i.id = b.issuer_id where b.id = $1`, [bondId])).rows[0] || null;
+  return (await c.query(`select b.data, b.review, b.issuer_id, i.status, i.legal_name, i.xrpl_account from bonds b join issuers i on i.id = b.issuer_id where b.id = $1`, [bondId])).rows[0] || null;
 }
 const live = (b) => b && b.review === "approved" && ["approved", "suspended"].includes(b.status);
 
@@ -121,6 +136,7 @@ async function wanted(c, bondId, l, tokenId, vault, held) {
       const there = (held.get(a.id) || []).some((x) => x.address === p.wallet);
       if (there || await MODS[l].canReceive(tokenId, p.wallet).catch(() => false)) address = p.wallet;
     }
+    if (!address) continue; // signed by the issuer: no vault, so units wait off the ledger until the wallet can take them
     out[a.id] = { address, units: n, anchor: recordAnchor(a), wallet: p?.wallet || null };
   }
   return out;
@@ -264,7 +280,7 @@ async function follow(bondId, l, tokenId, accts) {
     // Every wallet the registry believes holds units is followed, from where it first got them.
     await deps.pool.query(`insert into token_follow (ledger, network, token_id, address, cursor)
       select distinct ledger, network, $4, address, null from token_positions where bond = $1 and ledger = $2 and network = $3 and units > 0 and address <> all($5)
-      on conflict do nothing`, [bondId, l, net(l), tokenId, [accts.issuer, accts.vault]]);
+      on conflict do nothing`, [bondId, l, net(l), tokenId, [accts.issuer, accts.vault].filter(Boolean)]);
     const fs = (await deps.pool.query("select address, cursor from token_follow where ledger = $1 and network = $2 and token_id = $3", [l, net(l), tokenId])).rows;
     let any = false;
     for (const f of fs) {
@@ -278,7 +294,7 @@ async function follow(bondId, l, tokenId, accts) {
 /** Wallets whose balance on the ledger differs from what the register says they hold. */
 async function check(bondId, l, tokenId, accts) {
   const rows = (await deps.pool.query(`select address, sum(units) as units from token_positions where bond = $1 and ledger = $2 and network = $3
-    and address <> all($4) group by address`, [bondId, l, net(l), [accts.issuer, accts.vault]])).rows;
+    and address <> all($4) group by address`, [bondId, l, net(l), [accts.issuer, accts.vault].filter(Boolean)])).rows;
   const off = [];
   for (const r of rows) {
     const b = await MODS[l].balanceOf(tokenId, r.address).catch(() => null);
@@ -298,6 +314,7 @@ export function syncBond(bondId) {
 }
 async function syncBondNow(bondId) {
   const b = await bondRow(deps.pool, bondId);
+  if (BY_ISSUER) return syncByIssuer(bondId, b).catch(async (e) => { console.error("Tokens:", bondId, "-", e.message); await noteToken(bondId, "xrpl", e.message); });
   for (const l of ledgers) {
     if (!canIssue(l)) continue;
     try {
@@ -319,6 +336,14 @@ async function syncBondNow(bondId) {
 export async function syncAll() {
   const ids = (await deps.pool.query("select id from bonds where review = 'approved' order by id")).rows.map((r) => r.id);
   for (const id of ids) await syncBond(id);
+  if (BY_ISSUER) {
+    // Each issuer's own wallet: its spare XRP, for the console.
+    for (const { xrpl_account: a } of (await deps.pool.query("select distinct xrpl_account from issuers where xrpl_account is not null")).rows) {
+      const f = await xrpl.fundsOf(a).catch(() => null);
+      if (f) await deps.pool.query("insert into xrpl_state (k, v) values ($1, $2) on conflict (k) do update set v = excluded.v", ["issuer_funds_" + net("xrpl") + "_" + a, JSON.stringify(f)]);
+    }
+    return;
+  }
   for (const l of ledgers) if (canIssue(l)) {
     await MODS[l].setup().then((a) => publish(l, a)).catch((e) => console.error("Tokens:", LEDGER_NAME[l], "accounts -", e.message));
     const f = await MODS[l].funds().catch(() => null);
@@ -346,6 +371,165 @@ async function listen() {
 }
 export async function requestSync(c, bondId) { if (enabled) await c.query("select pg_notify('xrpl_sync', $1)", [String(bondId)]); }
 
+/* ---------------- signed by the issuer, in Xaman ---------------- */
+
+const OPEN = ["awaiting", "requested", "pending"];
+const X = "xrpl";
+
+/** Whether each transaction the issuer was asked for has been signed, and what the ledger made of it. */
+async function settleByIssuer(bondId) {
+  const ops = (await deps.pool.query("select * from token_ops where bond = $1 and ledger = $2 and network = $3 and state = any($4) order by created_at",
+    [bondId, X, net(X), ["requested", "pending"]])).rows;
+  let changed = false;
+  for (const op of ops) {
+    if (op.state === "requested") {
+      const r = await xaman.readPayload(op.payload).catch(() => null);
+      if (!r || r.state === "pending") continue;
+      if (r.state === "signed" && r.txid) {
+        await deps.pool.query("update token_ops set state = 'pending', tx = $2 where id = $1 and state = 'requested'", [op.id, r.txid]);
+        op.state = "pending"; op.tx = r.txid;
+      } else {
+        // Declined, expired or cancelled in Xaman: it waits to be asked for again.
+        await deps.pool.query("update token_ops set state = 'awaiting', payload = null, link = null, qr = null, requested_at = null where id = $1 and state = 'requested'", [op.id]);
+        changed = true; continue;
+      }
+    }
+    const s = await xrpl.txMatches(op.tx, op.account, JSON.parse(op.txjson));
+    if (s === "pending") continue;
+    changed = true;
+    if (s === "gone") { await deps.pool.query("update token_ops set state = 'awaiting', tx = null, payload = null, link = null, qr = null, requested_at = null where id = $1", [op.id]); continue; }
+    if (s === "failed") { await deps.pool.query("update token_ops set state = 'failed', error = 'The transaction failed on the ledger, or wasn''t the one asked for.' where id = $1", [op.id]); continue; }
+    if (op.kind === "create") {
+      const id = await xrpl.tokenFromCreate(op.tx, bondId, op.account);
+      if (!id) { await deps.pool.query("update token_ops set state = 'failed', error = 'No token was made.' where id = $1", [op.id]); continue; }
+      await deps.pool.query(`insert into token_assets (bond, ledger, network, token_id, create_tx, anchor, account, ready) values ($1, $2, $3, $4, $5, $6, $7, true)
+        on conflict (bond, ledger, network) do update set token_id = excluded.token_id, create_tx = excluded.create_tx, account = excluded.account, ready = true`,
+        [bondId, X, net(X), id, op.tx, op.memo, op.account]);
+      await deps.pool.query("update token_ops set state = 'done', done_at = now() where id = $1", [op.id]);
+      await deps.event(bondId, null, "TokenCreated", LEDGER_NAME[X] + " " + id + " · issued from " + op.account + ", approved in Xaman · " + op.tx);
+      continue;
+    }
+    await tx((c) => applyOp(c, op));
+    await deps.event(op.bond, op.record, op.kind === "give" ? "UnitsIssued" : "UnitsTakenBack",
+      LEDGER_NAME[X] + " " + op.amount + " " + (op.kind === "give" ? "to " : "from ") + op.address + ", approved by the issuer in Xaman · " + op.tx);
+  }
+  if (changed) await deps.bump();
+}
+
+/** Keeps one waiting transaction per need: updated when the need changes, removed when it's gone.
+    Ones already sent to Xaman stay as they are (the issuer may still sign them; the next sync corrects). */
+async function want(bondId, needs) {
+  const open = (await deps.pool.query("select * from token_ops where bond = $1 and ledger = $2 and network = $3 and state = any($4)", [bondId, X, net(X), OPEN])).rows;
+  const key = (o) => o.kind + "|" + o.record + "|" + o.address;
+  const have = new Map(open.map((o) => [key(o), o]));
+  let changed = false;
+  for (const n of needs) {
+    const o = have.get(key(n));
+    have.delete(key(n));
+    const txjson = JSON.stringify(n.txjson);
+    if (o && o.state !== "awaiting") continue;
+    if (o && o.txjson === txjson) continue;
+    if (o) await deps.pool.query("update token_ops set amount = $2, memo = $3, txjson = $4, account = $5 where id = $1 and state = 'awaiting'", [o.id, n.amount, n.memo || null, txjson, n.account]);
+    else await deps.pool.query(`insert into token_ops (id, bond, ledger, network, record, kind, address, amount, memo, account, txjson, state) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'awaiting')`,
+      ["top_" + crypto.randomBytes(9).toString("base64url"), bondId, X, net(X), n.record, n.kind, n.address, n.amount, n.memo || null, n.account, txjson]);
+    changed = true;
+  }
+  for (const o of have.values()) if (o.state === "awaiting") { await deps.pool.query("delete from token_ops where id = $1 and state = 'awaiting'", [o.id]); changed = true; }
+  if (changed) await deps.bump();
+}
+
+async function syncByIssuer(bondId, b) {
+  await settleByIssuer(bondId);
+  if (!live(b)) return;
+  const asset = (await deps.pool.query("select * from token_assets where bond = $1 and ledger = $2 and network = $3", [bondId, X, net(X)])).rows[0];
+  if (!asset?.token_id) {
+    // The bond's token comes first, from the issuer's own wallet.
+    if (!b.xrpl_account) { await noteToken(bondId, X, null); return want(bondId, []); }
+    const anchor = bondAnchor({ ...b.data, id: bondId });
+    return want(bondId, [{ kind: "create", record: bondId, address: b.xrpl_account, account: b.xrpl_account, amount: 0, memo: anchor,
+      txjson: { ...xrpl.txs.create({ bond: bondId, title: b.data.title, anchor, issuerName: b.legal_name }), Account: b.xrpl_account } }]);
+  }
+  // A token the registry made with its own key, before the issuer signed: left as it is.
+  if (!asset.account) { await noteToken(bondId, X, "Made with the registry's own key before the issuer signed; it isn't changed any more."); return want(bondId, []); }
+  const tokenId = asset.token_id, account = asset.account;
+  const accts = { issuer: account, vault: null };
+  await follow(bondId, X, tokenId, accts);
+  // What's on the ledger, plus what the issuer has already approved or been asked for.
+  const pos = (await deps.pool.query("select record, address, units from token_positions where bond = $1 and ledger = $2 and network = $3", [bondId, X, net(X)])).rows;
+  const flying = (await deps.pool.query("select record, kind, address, amount from token_ops where bond = $1 and ledger = $2 and network = $3 and state = any($4)",
+    [bondId, X, net(X), ["requested", "pending"]])).rows;
+  const held = new Map();
+  const add = (record, address, n) => {
+    if (!held.has(record)) held.set(record, []);
+    const l = held.get(record), x = l.find((p) => p.address === address);
+    if (x) x.units += n; else l.push({ address, units: n });
+  };
+  for (const p of pos) add(p.record, p.address, Number(p.units));
+  for (const f of flying) if (f.kind !== "create") add(f.record, f.address, f.kind === "give" ? Number(f.amount) : -Number(f.amount));
+  for (const [r, l] of held) held.set(r, l.filter((p) => p.units > 0));
+  const wantNow = await wanted(deps.pool, bondId, X, tokenId, null, held);
+  const needs = [];
+  for (const record of new Set([...held.keys(), ...Object.keys(wantNow)])) {
+    const d = wantNow[record], cur = held.get(record) || [];
+    for (const p of cur) {
+      const n = !d || p.address !== d.address ? p.units : p.units > d.units ? p.units - d.units : 0;
+      if (n > 0) needs.push({ kind: "take", record, address: p.address, amount: n, memo: d?.anchor, account, txjson: { ...xrpl.txs.take(tokenId, p.address, n, d?.anchor), Account: account } });
+    }
+    const have = cur.find((p) => d && p.address === d.address)?.units || 0;
+    if (d && d.units > have) needs.push({ kind: "give", record, address: d.address, amount: d.units - have, memo: d.anchor, account,
+      txjson: { ...xrpl.txs.give(tokenId, d.address, d.units - have, d.anchor), Account: account } });
+  }
+  await want(bondId, needs);
+  await check(bondId, X, tokenId, accts);
+}
+
+const opSays = (o) => o.kind === "create" ? "Create the token for " + o.bond + " on the XRP Ledger"
+  : o.kind === "give" ? "Send " + Number(o.amount).toLocaleString("en-US") + " units of " + o.bond + " to " + o.address + " (" + o.record + ")"
+  : "Take back " + Number(o.amount).toLocaleString("en-US") + " units of " + o.bond + " from " + o.address + " (" + o.record + ")";
+
+/** The issuer's transactions waiting for it, for the console. */
+export async function waitingFor(q, issuerId) {
+  if (!enabled || !BY_ISSUER) return [];
+  const rows = (await q.query(`select o.* from token_ops o join bonds b on b.id = o.bond where b.issuer_id = $1 and o.ledger = $2 and o.network = $3
+    and (o.state = any($4) or (o.state = 'failed' and o.created_at > now() - interval '7 days')) order by o.created_at`, [issuerId, X, net(X), OPEN])).rows;
+  return rows.map((o) => ({ id: o.id, bond: o.bond, record: o.record, kind: o.kind, units: Number(o.amount), address: o.address, account: o.account,
+    state: o.state, says: opSays(o), error: o.error || null, tx: o.tx, txUrl: o.tx ? xrpl.txUrl(o.tx) : null,
+    request: o.state === "requested" ? { uuid: o.payload, link: o.link, qrPng: o.qr } : null }));
+}
+
+/** Sends one waiting transaction to the issuer's Xaman. */
+export async function askIssuer(q, issuerId, opId) {
+  const o = (await q.query(`select o.* from token_ops o join bonds b on b.id = o.bond where o.id = $1 and b.issuer_id = $2`, [opId, issuerId])).rows[0];
+  if (!o) throw new TokenError("No such transaction.", 404);
+  if (o.state === "requested" && o.payload) {
+    const r = await xaman.readPayload(o.payload).catch(() => null);
+    if (r?.state === "pending") return { uuid: o.payload, link: o.link, qrPng: o.qr };
+  }
+  if (!["awaiting", "requested"].includes(o.state)) throw new TokenError("That transaction isn't waiting for approval any more.", 409);
+  const p = await xaman.createPayload({ txjson: JSON.parse(o.txjson), instruction: opSays(o) + ".", expireMinutes: 24 * 60,
+    network: net(X) === "mainnet" ? "MAINNET" : "TESTNET" });
+  await q.query("update token_ops set state = 'requested', payload = $2, link = $3, qr = $4, requested_at = now() where id = $1", [o.id, p.uuid, p.link, p.qrPng]);
+  return p;
+}
+
+/** Where the issuer's approval of one transaction stands; once signed, the sync takes it from there. */
+export async function issuerAnswer(q, issuerId, opId) {
+  const o = (await q.query(`select o.* from token_ops o join bonds b on b.id = o.bond where o.id = $1 and b.issuer_id = $2`, [opId, issuerId])).rows[0];
+  if (!o) throw new TokenError("No such transaction.", 404);
+  if (o.state !== "requested") return { state: o.state === "awaiting" ? "expired" : o.state === "pending" ? "signed" : o.state };
+  const r = await xaman.readPayload(o.payload);
+  if (r.state === "signed") syncBond(o.bond).catch((e) => console.error("Tokens: syncing", o.bond, "-", e.message));
+  else if (r.state !== "pending") await settleByIssuer(o.bond);
+  return { state: r.state };
+}
+
+/** The issuer's own wallet's XRP, as the last sync saw it. */
+export async function issuerFunds(q, account) {
+  if (!account) return null;
+  const v = (await q.query("select v from xrpl_state where k = $1", ["issuer_funds_" + net(X) + "_" + account])).rows[0]?.v;
+  return v ? JSON.parse(v) : null;
+}
+
 /* ---------------- what the apps show ---------------- */
 
 export async function checkWallet(l, w) {
@@ -368,11 +552,12 @@ async function accounts(l) {
 }
 
 export async function info({ issuer = false } = {}) {
-  const out = { model, default: DEFAULT, ledgers: {} };
+  const out = { model, signer, default: DEFAULT, ledgers: {} };
   for (const l of ledgers) {
+    if (BY_ISSUER && l !== X) continue;
     const a = await accounts(l);
     const f = issuer ? (await deps.pool.query("select v from xrpl_state where k = $1", ["tokens_" + l + "_" + net(l) + "_funds"])).rows[0]?.v : null;
-    out.ledgers[l] = { name: LEDGER_NAME[l], network: net(l), explorer: MODS[l].explorer, account: a.issuer, vault: a.vault, coin: MODS[l].coin,
+    out.ledgers[l] = { name: LEDGER_NAME[l], network: net(l), explorer: MODS[l].explorer, account: BY_ISSUER ? null : a.issuer, vault: BY_ISSUER ? null : a.vault, coin: MODS[l].coin, signer,
       ready: canIssue(l), ...(f ? { funds: JSON.parse(f) } : {}) };
   }
   return out;
@@ -399,6 +584,15 @@ export async function listFor(q, refs, { withErrors = false } = {}) {
     const tokenId = tokenOf.get(p.bond + "|" + p.ledger) || null;
     out.push({ ref: p.record, kind: "record", ledger: p.ledger, tokenId, units: Number(p.units), address: p.address, heldByRegistry: p.address === vault,
       url: L.addressUrl(p.address), tokenUrl: tokenId ? L.tokenUrl(tokenId) : null, optIn: tokenId ? L.optIn(tokenId) : null });
+  }
+  // Signed by the issuer: units on their way, waiting for its approval.
+  if (BY_ISSUER) {
+    const w = (await q.query("select record, kind, address, amount, state from token_ops where record = any($1) and ledger = $2 and network = $3 and state = any($4) and kind <> 'create'",
+      [refs, X, net(X), OPEN])).rows;
+    for (const o of w) {
+      const entry = out.find((x) => x.ref === o.record && x.kind === "record") || (() => { const e = { ref: o.record, kind: "record", ledger: X, waiting: [] }; out.push(e); return e; })();
+      (entry.waiting ||= []).push({ kind: o.kind, units: Number(o.amount), address: o.address, state: o.state });
+    }
   }
   if (withErrors) {
     const prefs = (await q.query("select ref, wallet, ledger, request_ledger, request_wallet, requested_at, last_error, error_at from xrpl_nft_refs where ref = any($1)", [refs])).rows;
