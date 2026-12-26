@@ -189,6 +189,76 @@ function UccForm({ forWhom, onSave }) {
   );
 }
 
+/** Replacing an assign-out, by its assignor, as the issuer replaces its own: directly while it's an
+ *  offer; once it's in effect, a proposal its assignee consents to or declines. The amount can't change. */
+function ReplaceOut({ c, onReplace, onPropose, onWithdraw, defaultSentBy }) {
+  const [openForm, setOpenForm] = useState(false);
+  const [doc, setDoc] = useState(null);
+  const [instr, setInstr] = useState(null);
+  const [party, setParty] = useState("");
+  const [contact, setContact] = useState("");
+  const [address, setAddress] = useState("");
+  const [sentBy, setSentBy] = useState("");
+  const [email, setEmail] = useState("");
+  const [err, setErr] = useState("");
+  const p = c.replacement;
+  if (p && !p.withdrawnOn && !c.replacementAnswer) return (
+    <div className="mt-3" data-testid="replace-out-pending">
+      <div style={{ fontSize: 12, color: T.inkSoft, lineHeight: 1.5 }}>
+        Replacement proposed {p.proposedOn}: {p.newId} to {p.party}. Waiting for {c.party} to agree or decline; nothing changes until they agree.
+      </div>
+      <div className="mt-2"><Button variant="quiet" onClick={() => onWithdraw(c)}>Withdraw the proposal</Button></div>
+    </div>
+  );
+  const direct = c.status === "Issued";
+  if (!openForm) return (
+    <div className="mt-3">
+      {c.replacementAnswer === "declined" && p && !p.withdrawnOn && (
+        <div style={{ fontSize: 12, color: T.inkSoft, marginBottom: 6 }}>{c.party} declined replacing it with {p.newId}.</div>
+      )}
+      <Button variant="quiet" onClick={() => setOpenForm(true)}>Replace this assignment</Button>
+    </div>
+  );
+  const go = () => {
+    if (!doc) return setErr("Attach the supporting document (court order, certificate or other paper).");
+    if (!instr) return setErr("Attach the signed replacement instrument.");
+    if (!party.trim() || !contact.trim() || !address.trim()) return setErr("Enter the rightful assignee, who it's addressed to, and the mailing address.");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return setErr("Enter the email address the new assignee can write to with questions.");
+    setErr("");
+    const f = { doc, instr, party: party.trim(), contact: contact.trim(), address: address.trim(), sentBy: sentBy.trim(), email: email.trim() };
+    (direct ? onReplace : onPropose)(c, f);
+    setOpenForm(false);
+  };
+  return (
+    <div className="mt-3 px-3 py-3" style={{ border: "1px solid " + T.rule, borderRadius: 2, background: T.white }} data-testid="replace-out">
+      <div style={{ fontFamily: serif, fontSize: 16, color: T.ink, marginBottom: 8 }}>Replace {c.id}</div>
+      <Note kind="caution">
+        For a court order, death, bankruptcy, lost instrument or legal successor.{" "}
+        {direct ? "It becomes Superseded and a new assignment is made for the same " + usd(c.units) + ", with its own access code and packet."
+          : "It's in effect, so this is a proposal: " + c.party + " must agree before it becomes Superseded and a new assignment is made for the same " + usd(c.units) + "."}{" "}
+        The amount can't change.
+      </Note>
+      <div className="mt-3">
+        <DocDrop label="Supporting document" value={doc} onChange={(v) => { setDoc(v); setErr(""); }}
+          hint="The court order, certificate or other paper behind the replacement. Hashed on this device; only the hash is kept." />
+        <DocDrop label="Signed replacement instrument" value={instr} onChange={(v) => { setInstr(v); setErr(""); }}
+          hint="Its SHA-256 is kept as the new assignment's document." />
+        <Field label="Rightful assignee's legal name" value={party} onChange={setParty} placeholder="Estate of …" />
+        <Field label="Attention of" value={contact} onChange={setContact} placeholder="Full name" />
+        <Area label="Mailing address" value={address} onChange={setAddress} placeholder={"Legal name\nAttn: name, position\nStreet\nCity, State ZIP"} />
+        <Field label="Sent by" value={sentBy} onChange={setSentBy} placeholder={defaultSentBy || "Your name"} />
+        <Field label="Email for questions" value={email} onChange={(v) => { setEmail(v); setErr(""); }} placeholder="questions@example.com"
+          hint="Printed on the new packet. It isn't shown on the public register." />
+        {err && <p style={{ color: T.red, fontSize: 14, margin: "0 0 10px" }}>{err}</p>}
+        <div className="space-y-3">
+          <Button danger onClick={go}>{direct ? "Replace" : "Propose the replacement"}</Button>
+          <Button variant="quiet" onClick={() => { setOpenForm(false); setErr(""); }}>Cancel</Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // A date recorded as a calendar day (midnight UTC), shown as that same day anywhere.
 const isoToday = () => new Date().toISOString().slice(0, 10);
 
@@ -1327,6 +1397,36 @@ export default function HolderPortal() {
     if (canton?.enabled && canton.party) runCanton({ wait: true });
   }
 
+  // Replacing an assign-out this assignee made: directly while it's an offer, or by proposal once it's in effect.
+  const replaceSender = (f) => ((f.sentBy || open.contact || "").trim() ? (f.sentBy || open.contact).trim() + " for " + open.party : open.party);
+  function replaceOut(c, f) {
+    if (c.status !== "Issued") return;
+    const child = {
+      id: nextChildId(reg, open.id), bond: c.bond, parent: open.id, origin: "AssignOut", replaces: c.id,
+      assignor: open.party, party: f.party, contact: f.contact, position: "", address: f.address,
+      units: c.units, issuedUnits: c.units, status: "Issued", created: today(), accepted: null,
+      docHash: f.instr.hash, docFile: f.instr.name, filingRef: null, deliveryRef: null,
+      sentBy: replaceSender(f), questionsTo: f.email, lockReason: null, lockedOn: null, unlockRequested: false,
+    };
+    setReg((r) => [...r.map((a) => (a.id === c.id ? { ...a, status: "Superseded", supersededDoc: f.doc.hash, replacedBy: child.id } : a)), child]);
+    emit(c.bond, c.id, "AssignmentReplaced", "RELAYER", f.doc.hash);
+    emit(child.bond, child.id, "AssignedOut", "RELAYER", child.docHash);
+    setChildIssued(child); setChildCode(null);
+    setView("childIssued");
+  }
+  function proposeOut(c, f) {
+    const newId = nextChildId(reg, open.id);
+    setReg((r) => r.map((a) => (a.id === c.id ? { ...a, replacement: { newId, party: f.party, contact: f.contact, address: f.address,
+      docHash: f.instr.hash, docFile: f.instr.name, reasonDoc: f.doc.hash, proposedOn: today(), questionsTo: f.email, sentBy: replaceSender(f) } } : a)));
+    emit(c.bond, c.id, "ReplacementProposed", "RELAYER", newId + " · " + f.doc.hash);
+    flash("Proposed. " + c.id + " is replaced by " + newId + " only when " + c.party + " agrees.");
+  }
+  function withdrawOut(c) {
+    setReg((r) => r.map((a) => (a.id === c.id ? { ...a, replacement: { ...a.replacement, withdrawnOn: today() } } : a)));
+    emit(c.bond, c.id, "ReplacementWithdrawn", "RELAYER", c.replacement?.newId || "—");
+    flash("Replacement proposal withdrawn.");
+  }
+
   function lock() {
     const label = LOCK_KINDS.find(([k]) => k === lockKind)[1];
     const pledge = lockKind === "pledge", lender = lockLender.trim();
@@ -1645,7 +1745,7 @@ export default function HolderPortal() {
             {open.replacement && !open.replacement.withdrawnOn && !open.replacementAnswer && ["Accepted", "Locked"].includes(open.status) && (
               <div className="mt-4" data-testid="replacement">
                 <Note kind="caution">
-                  The issuer proposes replacing this assignment with {open.replacement.newId}, to {open.replacement.party}, for
+                  {open.replacement.byAssignor ? open.assignor + ", your assignor," : "The issuer"} proposes replacing this assignment with {open.replacement.newId}, to {open.replacement.party}, for
                   the same {usd(open.units)}. Proposed {open.replacement.proposedOn}. Replacement memo: {shortHash(open.replacement.reasonDoc)};
                   new signed instrument: {shortHash(open.replacement.docHash)}. Nothing changes unless you agree. If you do,
                   this record ends and you no longer hold it.
@@ -1799,6 +1899,12 @@ export default function HolderPortal() {
                       Cancel — return {usd(c.units)}
                     </Button>
                   </div>
+                )}
+                {["Issued", "Accepted"].includes(c.status) && pendingOf(reg, c.id).length === 0 && open.status !== "PendingRedemption" && (
+                  <ReplaceOut c={c} onReplace={replaceOut} onPropose={proposeOut} onWithdraw={withdrawOut} defaultSentBy={open.contact} />
+                )}
+                {c.status === "Superseded" && c.replacedBy && (
+                  <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 8 }}>Replaced by {c.replacedBy}.</div>
                 )}
                 {c.status === "Issued" && (c.receiptRef || c.receivedOn) && (
                   <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 8, lineHeight: 1.5 }}>

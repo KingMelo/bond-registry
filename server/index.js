@@ -352,8 +352,8 @@ async function setPasskey(c, id, key) {
 
 const RELAYER_MOVES = {
   // Acknowledged, or refused with a reason; an assign-out can also be cancelled by its assignor
-  // until the assignee claims it.
-  Issued: ["Accepted", "Rejected", "Cancelled"],
+  // until a delivery receipt is recorded, or replaced by them.
+  Issued: ["Accepted", "Rejected", "Cancelled", "Superseded"],
   // Redemption isn't requested through the registry: the fiduciary paperwork tells holders where
   // to get paid, and the issuer records the outcome.
   // Superseded: emptied by assign-outs, or replaced with the assignee's consent.
@@ -534,8 +534,8 @@ async function readState(bondFilter, params) {
       delete out.lender;
       // A replacement proposal names the new assignee; their contact details stay with the issuer.
       if (APP === "holder" && out.replacement) {
-        const { newId, party, proposedOn, docHash, reasonDoc, withdrawnOn } = out.replacement;
-        out.replacement = { newId, party, proposedOn, docHash, reasonDoc, withdrawnOn: withdrawnOn || null };
+        const { newId, party, proposedOn, docHash, reasonDoc, withdrawnOn, byAssignor } = out.replacement;
+        out.replacement = { newId, party, proposedOn, docHash, reasonDoc, withdrawnOn: withdrawnOn || null, ...(byAssignor ? { byAssignor: true } : {}) };
       }
       delete out.chain;
       delete out.tx;
@@ -690,7 +690,7 @@ const stripBond = (b) => { const { issuerId, review, reviewNote, rev, chain: _c,
 /* A replacement of an assignment in effect, proposed by the issuer: the new record's details and
    paper, and the memo saying why. A pending proposal can only be withdrawn; a new one replaces one
    that was answered or withdrawn. It takes effect only when the assignee consents. */
-function checkReplacement(a, b4) {
+function checkReplacement(a, b4, idPattern = null) {
   const was = b4.replacement || null, now = a.replacement || null;
   if (JSON.stringify(was) === JSON.stringify(now)) return;
   const pending = was && !was.withdrawnOn && !b4.replacementAnswer;
@@ -702,7 +702,7 @@ function checkReplacement(a, b4) {
   }
   if (!now) throw new Reject(409, "A replacement on record stays on record.");
   if (b4.status !== "Accepted") throw new Reject(409, "Only an assignment in effect takes a replacement proposal; " + a.id + " is " + b4.status + ".");
-  if (!new RegExp("^" + a.bond.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "-A\\d{5}$").test(String(now.newId || ""))) throw new Reject(400, "The replacement needs its new record number.");
+  if (!(idPattern || new RegExp("^" + a.bond.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "-A\\d{5}$")).test(String(now.newId || ""))) throw new Reject(400, "The replacement needs its new record number.");
   if (!records.isHash(now.docHash)) throw new Reject(400, "Attach the replacement's signed instrument. Only its SHA-256 is kept.");
   if (!records.isHash(now.reasonDoc)) throw new Reject(400, "Attach the replacement memo. Only its SHA-256 is kept.");
   if (!String(now.party || "").trim() || !String(now.address || "").trim()) throw new Reject(400, "Enter who the replacement is to, and where to mail it.");
@@ -783,7 +783,7 @@ if (APP === "holder") {
     const { bonds = [], reg = [], events = [] } = body || {};
     if (bonds.length) throw new Reject(403, "The assignee portal cannot change bonds.");
     const session = readToken(body?.token);
-    const clean = [], units = [], consented = [], released = [], withdrawn = [];
+    const clean = [], units = [], consented = [], released = [], withdrawn = [], replacedOuts = [];
     for (const raw of reg) {
       const a = cleanRecord(raw);
       for (const k of HOLDER_HIDDEN) if (!(k in raw) || raw[k] === undefined) delete a[k];
@@ -823,7 +823,8 @@ if (APP === "holder") {
       if (before?.cancelledBy) a.cancelledBy = before.cancelledBy; else delete a.cancelledBy;
       // Returned mailings are the server's record, added to only by the returned-mailing action.
       if (before?.returnedMailings) a.returnedMailings = before.returnedMailings; else delete a.returnedMailings;
-      // A replacement proposal is the issuer's; the assignee only answers it.
+      // A replacement proposal is the issuer's, or an assign-out's assignor's (checked below); the assignee only answers it.
+      const askedReplacement = a.replacement;
       if (before?.replacement) a.replacement = before.replacement; else delete a.replacement;
       for (const k of ["replacementAnsweredOn", "unlockedOn", "unlockedBy", "releasedOn"]) if (before?.[k] !== undefined) a[k] = before[k]; else delete a[k];
       const changed = before ? changedFields(before, a) : [];
@@ -835,7 +836,52 @@ if (APP === "holder") {
           : (before?.origin || a.origin) === "AssignOut" && (before ? before.parent : a.parent) === session.id ? "assignor"
           : before && me?.origin === "AssignOut" && me.parent === a.id ? "parent" : null;
         if (!role) throw new Reject(403, "You're signed in to " + session.id + "; " + a.id + " isn't yours to change.");
-        const may = role === "lender" ? LENDER_FIELDS : role === "holder" ? HOLDER_FIELDS : role === "assignor" ? ["status", "units", ...FILING_FIELDS, ...MAILING_FIELDS] : ["status", "units"];
+        const may = role === "lender" ? LENDER_FIELDS : role === "holder" ? HOLDER_FIELDS
+          : role === "assignor" ? ["status", "units", ...FILING_FIELDS, ...MAILING_FIELDS, "replacement", "supersededDoc", "replacedBy"] : ["status", "units"];
+        // Replacing an assign-out, by its assignor, as the issuer replaces its own: while it's an offer,
+        // directly (a new assign-out for the same amount, in the same save); once it's in effect, a
+        // proposal its assignee consents to or declines.
+        if (role === "assignor" && before) {
+          const childId = new RegExp("^" + String(before.parent).replace(/(-A\d+)-\d+$/, "$1").replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "-[1-9]\\d*$");
+          // The page only ever has the public part of a proposal (as the register shows it): that, unchanged, isn't a change.
+          const pubOf = (r) => r ? JSON.stringify(["newId", "party", "proposedOn", "docHash", "reasonDoc"].map((k) => r[k] ?? null)) : "null";
+          const asked = askedReplacement ?? null, was = before.replacement ?? null;
+          const sameProposal = pubOf(asked) === pubOf(was);
+          if (sameProposal && !!asked?.withdrawnOn === !!was?.withdrawnOn) a.replacement = was ?? undefined;
+          else {
+            // Withdrawing: the proposal on record, marked withdrawn.
+            a.replacement = sameProposal && asked?.withdrawnOn ? { ...was, withdrawnOn: String(asked.withdrawnOn) } : asked;
+            checkReplacement(a, before, childId);
+            const p = a.replacement;
+            if (p && !p.withdrawnOn && JSON.stringify(p) !== JSON.stringify(before.replacement ?? null)) {
+              p.questionsTo = String(p.questionsTo || "").trim();
+              if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.questionsTo)) throw new Reject(400, "Enter the email address the new assignee can write to with questions.");
+              if (!String(p.contact || "").trim()) throw new Reject(400, "Name the person the replacement is addressed to.");
+              if ((await c.query("select 1 from assignments where id = $1", [p.newId])).rowCount) throw new Reject(409, p.newId + " is already on the register.");
+              Object.assign(p, { byAssignor: true, assignor: before.assignor, sentBy: String(p.sentBy || "").trim().slice(0, 200) || null });
+            }
+            changed.push("replacement");
+          }
+          if (a.replacement === undefined) delete a.replacement;
+          if (a.status === "Superseded" && before.status !== "Superseded") {
+            if (before.status !== "Issued") throw new Reject(403, a.id + " is in effect: propose the replacement, and it takes effect when its assignee consents.");
+            if (!records.isHash(a.supersededDoc)) throw new Reject(400, "Attach the document behind the replacement. Only its SHA-256 is kept.");
+            const next = reg.find((r) => r.replaces === a.id);
+            if (!next || next.parent !== before.parent || Number(next.units) !== Number(before.units) || (await c.query("select 1 from assignments where id = $1", [next.id])).rowCount)
+              throw new Reject(400, "Replace " + a.id + " with a new assignment for the same " + (Number(before.units) / 100).toFixed(2) + ", in the same save.");
+            a.replacedBy = next.id;
+          } else { if (before.supersededDoc === undefined) delete a.supersededDoc; else a.supersededDoc = before.supersededDoc;
+            if (before.replacedBy === undefined) delete a.replacedBy; else a.replacedBy = before.replacedBy; }
+        }
+        // A new assign-out that replaces another names it, and it must be superseded in the same save.
+        if (role === "assignor" && !before && (await c.query(`select 1 from assignments where data->'replacement'->>'newId' = $1
+            and data->'replacement'->>'withdrawnOn' is null and data->>'replacementAnswer' is null`, [a.id])).rowCount)
+          throw new Reject(409, a.id + " is held for a pending replacement; reload and try again.");
+        if (role === "assignor" && !before && a.replaces != null) {
+          const old = reg.find((r) => r.id === a.replaces);
+          if (!old || old.status !== "Superseded" || old.parent !== a.parent) throw new Reject(400, a.id + " can only replace an assign-out superseded in the same save.");
+        }
+        if (role !== "assignor" || before) { if (before?.replaces === undefined) delete a.replaces; else a.replaces = before.replaces; }
         // The mailing of an assign-out: by its assignor, once, before the assignee answers. Its date starts the 30 days.
         const mailing = before && (("instrumentMail" in raw && raw.instrumentMail !== before.instrumentMail) || (a.mailedOn && a.mailedOn !== before.mailedOn));
         if (mailing) {
@@ -882,7 +928,7 @@ if (APP === "holder") {
         }
         if (before && changed.some((k) => !may.includes(k))) throw new Reject(403, "You can't change " + changed.filter((k) => !may.includes(k)).join(", ") + " on " + a.id + ".");
         // The assignor can only cancel an assign-out; the parent of a new holder only closes when emptied.
-        if (role === "assignor" && before && a.status !== before.status && a.status !== "Cancelled") throw new Reject(403, "Only the new assignee can do that.");
+        if (role === "assignor" && before && a.status !== before.status && !["Cancelled", "Superseded"].includes(a.status)) throw new Reject(403, "Only the new assignee can do that.");
         if (role === "assignor" && before && a.status === "Cancelled" && before.status !== "Cancelled") a.cancelledBy = "assignor";
         // As the issuer deletes its own: until a delivery receipt is recorded.
         if (role === "assignor" && before && a.status === "Cancelled" && before.status !== "Cancelled" && (before.receiptRef || before.receivedOn))
@@ -938,6 +984,8 @@ if (APP === "holder") {
           } else throw new Reject(400, "Answer the replacement: consent or decline.");
           a.replacementAnsweredOn = isoDay();
         }
+        if (before?.status === "Issued" && a.status === "Superseded" && role !== "assignor")
+          throw new Reject(403, "Only " + a.id + "'s assignor can replace it while it's an offer.");
         if (before && before.status === "Accepted" && a.status === "Superseded" && role === "holder" && a.replacementAnswer !== "consented")
           throw new Reject(403, a.id + " can only be replaced with your consent to the issuer's proposal.");
       }
@@ -967,6 +1015,8 @@ if (APP === "holder") {
         if (!(Number.isInteger(a.units) && a.units > 0 && a.issuedUnits === a.units)) throw new Reject(400, "Enter a whole number of cents for the assignment.");
         add(a.parent, -a.units);
       } else if (a.origin === "AssignOut" && ["Cancelled", "Rejected"].includes(a.status) && a.status !== before.status) add(a.parent, Number(before.units));
+      // Replaced by its assignor while an offer: the amount passes to the new assign-out in the same save.
+      else if (a.origin === "AssignOut" && before.status === "Issued" && a.status === "Superseded" && a.replacedBy) add(a.parent, Number(before.units));
     }
     for (const { a, before } of units) {
       if (!before) continue;
@@ -979,6 +1029,18 @@ if (APP === "holder") {
     // A consented replacement: the issuer's new record, as proposed, takes the old one's place.
     for (const { before, p } of consented) {
       if ((await c.query("select 1 from assignments where id = $1", [p.newId])).rowCount) throw new Reject(409, p.newId + " is already on the register; ask the issuer to propose again.");
+      if (p.byAssignor) {
+        // The assignor's replacement: a new assign-out from the same record, for the same amount.
+        const rec = records.normalizeRecord({ origin: "AssignOut", parent: before.parent, replaces: before.id, bond: before.bond, id: p.newId,
+          assignor: before.assignor, party: p.party, contact: p.contact || "", position: "", address: p.address || "",
+          units: Number(before.units), issuedUnits: Number(before.units), status: "Issued", created: dayLabel(), accepted: null,
+          docHash: p.docHash, docFile: p.docFile || null, filingRef: null, deliveryRef: null, instrumentMail: null, passkeyMail: null,
+          questionsTo: p.questionsTo, sentBy: p.sentBy || null });
+        clean.push(rec); replacedOuts.push(rec);
+        events.push({ eid: crypto.randomUUID(), bond: before.bond, id: before.id, t: stampNow(), ev: "AssignmentReplaced", actor: "HOLDER", ref: p.reasonDoc },
+          { eid: crypto.randomUUID(), bond: before.bond, id: p.newId, t: stampNow(), ev: "AssignedOut", actor: "HOLDER", ref: p.docHash });
+        continue;
+      }
       clean.push(records.normalizeRecord({ origin: "Replacement", parent: before.id, bond: before.bond, id: p.newId,
         assignor: p.assignor || "", party: p.party, contact: p.contact || "", position: "", address: p.address || "",
         units: Number(before.units), issuedUnits: Number(before.units), status: "Issued", created: dayLabel(), accepted: null,
@@ -1028,7 +1090,7 @@ if (APP === "holder") {
     // Each new assign-out gets its assignee's access code now, signed off by the assignor's device,
     // and sealed for the issuer. The assignor never sees it.
     if (!mode.collect)
-      for (const { a, before } of units) if (!before && a.origin === "AssignOut") {
+      for (const a of [...units.filter((u) => !u.before && u.a.origin === "AssignOut").map((u) => u.a), ...replacedOuts]) {
         const code = genAccessCode();
         await setPasskey(c, a.id, code);
         await c.query("insert into sealed_codes (id, sealed) values ($1, $2) on conflict (id) do nothing", [a.id, seal(code)]);

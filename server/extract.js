@@ -145,7 +145,8 @@ const ACT = { accept: "Accepted the assignment", rejectAssignment: "Rejected the
   cancelAssignOut: "Cancelled an assign-out", assignOut: "Assigned out", registerHolderKey: "Registered the assignee's device key",
   recordFiling: "Recorded a UCC-3", recordMailing: "Recorded the certified mailing", recordReceipt: "Recorded the delivery receipt",
   consentReplacement: "Consented to a replacement", declineReplacement: "Declined a replacement", claimPledge: "Lender claimed the pledge",
-  releasePledge: "Lender released the pledge" };
+  releasePledge: "Lender released the pledge", replaceAssignOut: "Replaced an assign-out",
+  proposeReplacement: "Proposed a replacement", withdrawReplacement: "Withdrew a replacement proposal" };
 const ORIGIN = { Issuer: "Issued by the issuer", AssignOut: "Assigned out from an earlier record", Replacement: "Replacement of an earlier record",
   LedgerTransfer: "A transfer of units on a public ledger, from an earlier record's wallet" };
 

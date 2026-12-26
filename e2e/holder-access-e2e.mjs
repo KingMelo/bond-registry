@@ -426,6 +426,77 @@ ok((await st()).events.filter((e) => e.id === "PENS-0001-BD-A00004" && e.ev === 
   ok(e?.status === 409 && (await hrec(gr.id)).status === "Issued", "once the delivery receipt is recorded, the assignor can't cancel it (" + e?.status + ")");
 }
 
+// 8d. The assignor replaces an assign-out, as the issuer replaces its own: directly while it's an
+// offer, by a proposal its assignee answers once it's in effect. The amount never changes.
+{
+  let a3 = await hrec("PENS-0001-BD-A00003");
+  const base = { bond: "PENS-0001-BD", parent: a3.id, origin: "AssignOut", assignor: "Company A", contact: "R", position: "", address: "addr",
+    units: 1500, issuedUnits: 1500, status: "Issued", created: "Nov 13, 2026", accepted: null, filingRef: null, deliveryRef: null, questionsTo: "ops@company-a.test" };
+  const R1 = "PENS-0001-BD-A00003-3", R2 = "PENS-0001-BD-A00003-4", R3 = "PENS-0001-BD-A00003-5";
+  await hsave(s3b.token, fresh, { reg: [{ ...a3, units: a3.units - 1500 }, { ...base, id: R1, party: "Company R", docHash: H32() }], events: [ev(a3.bond, R1, "AssignedOut")] });
+  const held = (await hrec(a3.id)).units;
+  const r1code = (await call(H, "POST", "/api/holder/assignee-code", { token: s3b.token, id: R1 })).code;
+  const sr1 = await signIn(R1, r1code);
+  let r1 = await hrec(R1);
+  e = await hsave(sr1.token, null, { reg: [{ ...r1, status: "Superseded" }] }).then(() => null, (x) => x);
+  ok(e?.status === 403, "the assignee can't replace it themselves (" + e?.status + ")");
+  e = await hsave(s3b.token, fresh, { reg: [{ ...r1, status: "Superseded", supersededDoc: H32() }] }).then(() => null, (x) => x);
+  ok(e?.status === 400, "a replacement comes with the new assignment, in the same save (" + e?.status + ")");
+  const why = H32();
+  e = await hsave(s3b.token, fresh, { reg: [{ ...r1, status: "Superseded", supersededDoc: why }, { ...base, id: R2, replaces: R1, units: 1400, issuedUnits: 1400, party: "Estate of R", docHash: H32() }] }).then(() => null, (x) => x);
+  ok(e?.status === 400, "for the same amount (" + e?.status + ")");
+  await hsave(s3b.token, fresh, { reg: [{ ...r1, status: "Superseded", supersededDoc: why }, { ...base, id: R2, replaces: R1, party: "Estate of R", docHash: H32(), sentBy: "Pat Lee for Company A" }],
+    events: [ev(a3.bond, R1, "AssignmentReplaced"), ev(a3.bond, R2, "AssignedOut")] });
+  const o1 = await rec(R1), n1 = await rec(R2);
+  ok(o1.status === "Superseded" && o1.replacedBy === R2 && o1.supersededDoc === why && n1.status === "Issued" && n1.replaces === R1 && n1.units === 1500,
+    "while it's an offer, the assignor replaces it: superseded, and a new assign-out for the same amount");
+  ok((await hrec(a3.id)).units === held, "the assignor's own amount doesn't move");
+  ok((await call(H, "POST", "/api/holder/assignee-code", { token: s3b.token, id: R2 })).code, "the new assignment has its own access code for the assignor's packet");
+  ok((await sigs("assignment", R1)).some((r) => r.fn === "replaceAssignOut" && r.signer === a3.id), "the replacement is kept as the assignor's act");
+
+  // In effect: a proposal. R2's assignee opens and accepts it first.
+  const sr2 = await signIn(R2, (await call(H, "POST", "/api/holder/assignee-code", { token: s3b.token, id: R2 })).code);
+  await hsave(sr2.token, null, { reg: [{ ...(await hrec(R2)), status: "Accepted", accepted: "now", effective: "holder" }], events: [ev(a3.bond, R2, "Acknowledged")] });
+  let r2 = await hrec(R2);
+  e = await hsave(s3b.token, fresh, { reg: [{ ...r2, status: "Superseded", supersededDoc: H32() }, { ...base, id: R3, replaces: R2, party: "X", docHash: H32() }] }).then(() => null, (x) => x);
+  ok(e?.status === 403, "once it's in effect it can't be replaced directly (" + e?.status + ")");
+  const prop = { newId: R3, party: "Heir of R", contact: "H. Heir", address: "1 Heir St", docHash: H32(), docFile: "new.pdf", reasonDoc: H32(), proposedOn: "Nov 14, 2026", sentBy: "Pat Lee for Company A" };
+  e = await hsave(s3b.token, fresh, { reg: [{ ...r2, replacement: prop }] }).then(() => null, (x) => x);
+  ok(e?.status === 400 && /email/.test(e.message), "a proposal needs the email its new packet prints (" + e?.status + ")");
+  await hsave(s3b.token, fresh, { reg: [{ ...r2, replacement: { ...prop, questionsTo: "ops@company-a.test" } }], events: [ev(a3.bond, R2, "ReplacementProposed")] });
+  r2 = await hrec(R2);
+  ok(r2.replacement?.newId === R3 && r2.replacement.byAssignor && !r2.replacement.questionsTo && !r2.replacement.address, "proposed; the register shows who it's to, not their address or the email");
+  ok((await sigs("assignment", R2)).some((r) => r.fn === "proposeReplacement" && r.signer === a3.id), "the proposal is kept as the assignor's act");
+  a3 = await hrec(a3.id);
+  e = await hsave(s3b.token, fresh, { reg: [{ ...a3, units: a3.units - 100 }, { ...base, id: R3, units: 100, issuedUnits: 100, party: "Z", docHash: H32() }] }).then(() => null, (x) => x);
+  ok(e?.status === 409, "its number is held while the proposal waits (" + e?.status + ")");
+  // A save from a page with only the public part of the proposal leaves it as it is.
+  const ucdoc = H32();
+  await hsave(s3b.token, fresh, { reg: [{ ...r2, filingNumber: "UCC3-R2", filingDoc: ucdoc, filingFile: "u.pdf" }] });
+  ok((await rec(R2)).replacement?.address === "1 Heir St" && (await rec(R2)).filingNumber === "UCC3-R2", "other saves from the page leave the proposal as it is");
+  r2 = await hrec(R2);
+  await hsave(s3b.token, fresh, { reg: [{ ...r2, replacement: { ...r2.replacement, withdrawnOn: "Nov 15, 2026" } }] });
+  ok((await rec(R2)).replacement.withdrawnOn === "Nov 15, 2026" && (await rec(R2)).replacement.address === "1 Heir St", "the assignor can withdraw it");
+  r2 = await hrec(R2);
+  await hsave(s3b.token, fresh, { reg: [{ ...r2, replacement: { ...prop, proposedOn: "Nov 16, 2026", questionsTo: "ops@company-a.test" } }] });
+  r2 = await hrec(R2);
+  await hsave(sr2.token, null, { reg: [{ ...r2, replacementAnswer: "declined" }] });
+  ok((await hrec(R2)).status === "Accepted" && (await hrec(R2)).replacementAnswer === "declined", "its assignee can decline: nothing changes");
+  r2 = await hrec(R2);
+  await hsave(s3b.token, fresh, { reg: [{ ...r2, replacement: { ...prop, proposedOn: "Nov 17, 2026", questionsTo: "heirs@company-a.test" } }] });
+  r2 = await hrec(R2);
+  ok(!r2.replacementAnswer, "a new proposal after a decline waits for a new answer");
+  await hsave(sr2.token, null, { reg: [{ ...r2, replacementAnswer: "consented", status: "Superseded" }] });
+  const n3 = await rec(R3);
+  ok((await hrec(R2)).status === "Superseded" && n3?.origin === "AssignOut" && n3.parent === a3.id && n3.replaces === R2 && n3.units === 1500
+    && n3.status === "Issued" && n3.questionsTo === "heirs@company-a.test" && n3.sentBy === "Pat Lee for Company A",
+    "its assignee agrees: superseded, and the proposed assign-out is made from the same assignor's record");
+  ok((await hrec(a3.id)).units === a3.units, "the assignor's own amount doesn't move");
+  const c3 = await call(H, "POST", "/api/holder/assignee-code", { token: s3b.token, id: R3 });
+  ok(/^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$/.test(c3.code) && c3.questionsTo === "heirs@company-a.test", "the assignor gets its access code for the packet, like any assign-out");
+  ok((await call(H, "POST", "/api/holder/signin", { id: R3, passkey: c3.code })).ok, "and it opens the new assignment");
+}
+
 // 8c. The assignee records their own delivery receipt (the issuer mailed A00003): once.
 {
   let a3 = await hrec("PENS-0001-BD-A00003");

@@ -75,7 +75,8 @@ export function signedActions({ before, after }) {
   const acts = [];
   for (const a of after) {
     const o = before.get(a.id);
-    if (!o && a.origin === "AssignOut")
+    // (An assign-out made when its assignee agrees to the assignor's replacement was the assignor's proposal, signed then.)
+    if (!o && a.origin === "AssignOut" && !(a.replaces && after.some((x) => x.id === a.replaces && x.replacementAnswer === "consented")))
       acts.push({ ref: a.id, fn: "assignOut", signer: a.parent, args: [a.bond, a.parent, a.id, String(a.units), a.docHash] });
     if (a.filingRef && a.filingRef !== o?.filingRef)
       acts.push({ ref: a.id, fn: "recordFiling", signer: "$SESSION", args: [a.bond, a.id, a.filingRef] });
@@ -93,6 +94,13 @@ export function signedActions({ before, after }) {
         args: [a.bond, a.id, fn === "rejectAssignment" ? String(a.rejectionReason || "")
           : fn === "lock" ? [a.lockKind || "", a.pledgeTo || ""].join("|")
           : fn === "consentReplacement" ? String(o.replacement?.newId || "") : ""] });
+    }
+    // An assign-out's assignor replacing it: directly while it's an offer, or by proposing (and withdrawing) once it's in effect.
+    if (o && o.status === "Issued" && a.status === "Superseded" && a.replacedBy)
+      acts.push({ ref: a.id, fn: "replaceAssignOut", signer: a.parent, args: [a.bond, a.id, a.replacedBy, a.supersededDoc || ""] });
+    if (o && a.replacement?.byAssignor && JSON.stringify(a.replacement) !== JSON.stringify(o.replacement ?? null)) {
+      const fn = a.replacement.withdrawnOn ? "withdrawReplacement" : "proposeReplacement";
+      acts.push({ ref: a.id, fn, signer: a.parent, args: [a.bond, a.id, String(a.replacement.newId || ""), String(a.replacement.reasonDoc || "")] });
     }
     if (o && o.status === a.status && a.replacementAnswer === "declined" && o.replacementAnswer !== "declined")
       acts.push({ ref: a.id, fn: "declineReplacement", signer: a.id, args: [a.bond, a.id, String(o.replacement?.newId || "")] });

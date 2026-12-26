@@ -8,6 +8,8 @@ import crypto from "node:crypto";
 // The acts a holder signs. Anything else isn't theirs to sign.
 export const SIGNED = new Set(["accept", "rejectAssignment", "lock", "cancelAssignOut", "assignOut",
   "registerHolderKey", "recordFiling", "recordMailing", "recordReceipt",
+  // An assignor replacing an assign-out of theirs: directly while an offer, or proposing (and withdrawing).
+  "replaceAssignOut", "proposeReplacement", "withdrawReplacement",
   // Lifting their own lock; answering a proposed replacement; a pledge's lender claiming and releasing it.
   "unlock", "consentReplacement", "declineReplacement", "claimPledge", "releasePledge"]);
 

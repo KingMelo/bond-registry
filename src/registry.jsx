@@ -308,6 +308,8 @@ export function nextIssuedId(reg, bondId) {
 export function nextChildId(reg, parentId) {
   const root = rootId(parentId);
   const re = new RegExp("^" + root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "-(\\d+)$");
-  const n = reg.map((a) => re.exec(a.id)?.[1]).filter(Boolean).reduce((m, x) => Math.max(m, Number(x)), 0);
+  // A number a pending replacement proposal has reserved is taken too.
+  const ids = reg.flatMap((a) => [a.id, a.replacement && !a.replacement.withdrawnOn && !a.replacementAnswer ? a.replacement.newId : null]).filter(Boolean);
+  const n = ids.map((id) => re.exec(id)?.[1]).filter(Boolean).reduce((m, x) => Math.max(m, Number(x)), 0);
   return root + "-" + (n + 1);
 }

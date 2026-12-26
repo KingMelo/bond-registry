@@ -206,6 +206,45 @@ ok(childUcc?.filingNumber === "UCC3-2026-0555" && childUcc.filedBy === "Company 
   ok(!!filed && filed.filingNumber === "UCC3-2026-0417", "the register holds the issuer's UCC-3");
 }
 
+// ---- the assignor replaces an assign-out of theirs, as the issuer replaces its own
+{
+  await page.getByRole("button", { name: "Assign out" }).click();
+  await page.getByLabel("Amount to assign").fill("5.00");
+  await page.getByLabel("Legal name").fill("Company E, LLC");
+  await page.getByLabel("Attention of").fill("E. Doe");
+  await page.getByLabel("Mailing address").fill("Company E, LLC\n2 Main St\nDover, DE 19901");
+  await page.locator('input[type="file"]').first().setInputFiles({ name: "to-e.pdf", mimeType: "application/pdf", buffer: Buffer.from("to e") });
+  await page.getByLabel("Email for questions").fill("questions@company-a.test");
+  await page.getByRole("button", { name: "Create the assignment" }).click();
+  let e1 = null;
+  for (let i = 0; i < 30 && !e1; i++) { await page.waitForTimeout(500); e1 = (await call(H, "GET", "/api/state")).reg.find((a) => a.parent === A1 && a.party === "Company E, LLC"); }
+  await page.getByRole("button", { name: "Back to my record" }).click().catch(() => {});
+  const card = page.locator("div.mb-2", { has: page.getByText(e1.id + " · ", { exact: false }) }).first();
+  await card.getByRole("button", { name: "Replace this assignment" }).click();
+  const form = page.getByTestId("replace-out");
+  await form.locator('input[type="file"]').nth(0).setInputFiles({ name: "order.pdf", mimeType: "application/pdf", buffer: Buffer.from("court order") });
+  await form.locator('input[type="file"]').nth(1).setInputFiles({ name: "to-estate.pdf", mimeType: "application/pdf", buffer: Buffer.from("to estate") });
+  await form.getByLabel("Rightful assignee's legal name").fill("Estate of E");
+  await form.getByLabel("Attention of").fill("Executor");
+  await form.getByLabel("Mailing address").fill("Estate of E\n3 Main St\nDover, DE 19901");
+  await form.getByLabel("Email for questions").fill("estates@company-a.test");
+  await shot("6c-replace-out");
+  await form.getByRole("button", { name: "Replace", exact: true }).click();
+  let e2 = null;
+  for (let i = 0; i < 30 && !e2; i++) { await page.waitForTimeout(500); e2 = (await call(H, "GET", "/api/state")).reg.find((a) => a.replaces === e1.id); }
+  const was = (await call(H, "GET", "/api/state")).reg.find((a) => a.id === e1.id);
+  ok(was.status === "Superseded" && e2?.party === "Estate of E" && e2.units === 500 && e2.origin === "AssignOut" && e2.status === "Issued",
+    "the assignor replaces their assign-out from the portal: superseded, and a new one for the same $5.00 (" + e2?.id + ")");
+  await page.getByText(/^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/).waitFor({ timeout: 20000 }).catch(() => {});
+  ok(await page.getByText(/^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/).count() === 1, "the new assignment's access code is shown for its packet");
+  const [pop] = await Promise.all([page.waitForEvent("popup"), page.getByRole("button", { name: "Print mailing packet" }).first().click()]);
+  await pop.waitForLoadState();
+  const txt = await pop.locator("body").innerText();
+  ok(txt.includes(e2.id) && txt.includes("Estate of E") && /email estates@company-a.test/.test(txt), "its packet prints the new assignee and the assignor's email for questions");
+  await pop.close();
+  await page.getByRole("button", { name: "Back to my record" }).click().catch(() => {});
+}
+
 // ---- a second browser without the code can't get in
 const other = await browser.newContext({ viewport: { width: 430, height: 900 } });
 const p2 = await other.newPage();
@@ -264,7 +303,7 @@ await other.close();
   let rj = null;
   for (let i = 0; i < 30 && !rj; i++) { await p3.waitForTimeout(500); const r = (await call(H, "GET", "/api/state")).reg.find((a) => a.id === child.id); if (r.status === "Rejected") rj = r; }
   ok(!!rj && rj.rejectionReason.length >= 255, "the assignee's rejection is saved with its reason");
-  ok((await call(H, "GET", "/api/state")).reg.find((a) => a.id === A1).units === 1_000_000, "the $10.40 is back on the assignor's record");
+  ok((await call(H, "GET", "/api/state")).reg.find((a) => a.id === A1).units === 1_000_000 - 500, "the $10.40 is back on the assignor's record");
   await ctx3.close();
 }
 
