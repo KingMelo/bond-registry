@@ -1478,6 +1478,31 @@ if (APP === "holder") {
     } catch (e) { throw new Reject(502, e.message); }
   }));
 
+  // Units: the assignee adds the bond's token (an MPT) to the wallet they connected, in Xaman, so the
+  // registry can send their units there. Once it's signed the registry syncs at once.
+  app.post("/api/holder/units/add-token", wrap(async (req, res) => {
+    const rec = await holderNft(req);
+    if (nfts.model !== "units") throw new Reject(404, "This registry issues NFTs, not units.");
+    if (!xaman.configured()) throw new Reject(404, "Xaman isn't set up on this site. Add the token in your wallet with its ID.");
+    const wallet = walletOf(rec.data)?.address || (await pool.query("select wallet from xrpl_nft_refs where ref = $1 and (ledger is null or ledger = 'xrpl')", [rec.data.id])).rows[0]?.wallet;
+    if (!wallet) throw new Reject(409, "Connect your wallet first.");
+    const token = (await nfts.listFor(pool, [rec.bond])).find((x) => x.kind === "bond" && x.ledger === "xrpl" && x.tokenId);
+    if (!token) throw new Reject(409, "The bond's token isn't on the XRP Ledger yet. Try again in a few minutes.");
+    try {
+      res.json(await xaman.createPayload({ txjson: { TransactionType: "MPTokenAuthorize", MPTokenIssuanceID: token.tokenId, Account: wallet },
+        instruction: "Add the token for " + rec.bond + " to this wallet, so your units of " + rec.data.id + " can be sent to it.", expireMinutes: 60,
+        network: String(process.env.XRPL_NFTS || "").trim().toLowerCase() === "mainnet" ? "MAINNET" : "TESTNET" }));
+    } catch (e) { throw new Reject(502, e.message); }
+  }));
+  app.post("/api/holder/units/add-token/check", wrap(async (req, res) => {
+    const rec = await holderNft(req);
+    let r;
+    try { r = await xaman.readPayload(String(req.body?.uuid || "")); } catch (e) { throw new Reject(502, e.message); }
+    if (r.state === "signed" && r.type && r.type !== "MPTokenAuthorize") throw new Reject(409, "That Xaman request was for something else.");
+    if (r.state === "signed") { await nfts.requestSync(pool, rec.bond); nfts.syncBond(rec.bond)?.catch?.((e) => console.error("Units: syncing", rec.bond, "-", e.message)); }
+    res.json({ state: r.state });
+  }));
+
   async function unitsToml() {
     const a = await tokens.stellarAccounts();
     if (!a?.issuer) return null;
@@ -2192,6 +2217,39 @@ if (APP === "issuer") {
     const bond = await tx((c) => returnMailing(c, String(req.body?.id || ""), req.body || {}, "ISSUER"));
     if (nfts.enabled) nfts.syncBond(bond).catch((e) => console.error("NFTs: syncing", bond, "-", e.message));
     res.json({ ok: true });
+  }));
+
+  // Resetting a lost wallet: the assignee asks the issuer in writing (only its hash is kept), and the
+  // issuer takes the connected wallet off the record. The access code alone opens it and confirms acts
+  // again, until the assignee connects a new wallet; units in the old wallet are taken back into the
+  // registry's custody by the next sync. The reset is on the record's public history.
+  app.post("/api/issuer/record/wallet-reset", wrap(async (req, res) => {
+    const m = await recordAccess(req);
+    if (m.status !== "approved") throw new Reject(403, "This issuer can't change anything right now.");
+    const id = String(req.body?.id || "");
+    const reason = String(req.body?.reason || "").trim();
+    if (reason.length < 20) throw new Reject(400, "Say why the wallet is being reset, in at least 20 characters.");
+    if (!records.isHash(req.body?.docHash)) throw new Reject(400, "Attach the assignee's signed request to reset their wallet. Only its SHA-256 is kept.");
+    const out = await tx(async (c) => {
+      const row = (await c.query("select bond, data from assignments where id = $1 for update", [id])).rows[0];
+      if (!row) throw new Reject(404, "No such record.");
+      const a = row.data, cur = walletOf(a);
+      if (!cur) throw new Reject(409, id + " has no wallet connected.");
+      if (TERMINAL.includes(a.status)) throw new Reject(409, id + " is " + a.status + ".");
+      const entry = { address: cur.address, network: cur.network || "xrpl", since: cur.since || null, resetOn: stampNow(), reason,
+        docHash: req.body.docHash, docFile: String(req.body.docFile || "").slice(0, 200) || null, by: m.user?.email || "issuer" };
+      const holder = { ...(a.holder || {}) }; delete holder.wallet;
+      await c.query("update assignments set rev = rev + 1, data = $2 where id = $1", [id, { ...a, holder, walletResets: [...(a.walletResets || []), entry] }]);
+      await c.query("insert into events (eid, bond, assignment, data) values ($1, $2, $3, $4)", [crypto.randomUUID(), row.bond, id,
+        { bond: row.bond, id, t: stampNow(), ev: "WalletReset", actor: "ISSUER", ref: "XRP Ledger " + cur.address + " removed · request " + req.body.docHash }]);
+      if (nfts.enabled) {
+        await c.query("update xrpl_nft_refs set wallet = null, updated_at = now(), updated_by = 'issuer' where ref = $1 and wallet = $2 and (ledger is null or ledger = 'xrpl')", [id, cur.address]);
+        await nfts.requestSync(c, row.bond);
+      }
+      await bump(c);
+      return { bond: row.bond, was: cur.address };
+    });
+    res.json({ ok: true, was: out.was });
   }));
 
   // Deleting a partial assignment, while no delivery receipt is on record: the record and everything

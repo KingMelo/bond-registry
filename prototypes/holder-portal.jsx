@@ -529,6 +529,7 @@ function HolderUnits({ rec, nfts, ledger, token, flash }) {
   const [choice, setChoice] = useState("");
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [addReq, setAddReq] = useState(null);
   const load = () => api.holderNftRequest(token).then(setMe).catch(() => {});
   useEffect(() => { load(); }, [token, rec.id]);
   const on = Object.keys(ledger.ledgers || {});
@@ -559,7 +560,25 @@ function HolderUnits({ rec, nfts, ledger, token, flash }) {
         (me?.connected || me?.wallet) && ["Your wallet", me.connected || me.wallet],
         bondToken && ["Token", <a href={bondToken.url} target="_blank" rel="noreferrer" style={linkStyle}>{short(bondToken.tokenId)}</a>],
       ]} />
-      {me?.wallet && held.some((h) => h.heldByRegistry) && rec.status === "Accepted" && (
+      {(me?.wallet || me?.connected) && held.some((h) => h.heldByRegistry) && rec.status === "Accepted" && at === "xrpl" && (
+        <div className="mt-3" data-testid="add-token">
+          <div style={{ fontSize: 13, color: T.ink, lineHeight: 1.6 }}>
+            Your units go to {short(me.connected || me.wallet)} once it has added the bond's token. Add it in Xaman with one approval; the registry sends the units within a minute or two.
+          </div>
+          {ledger.xaman !== false && !addReq && (
+            <div className="mt-2"><Button disabled={busy} onClick={async () => {
+              setBusy(true);
+              try { setAddReq(await api.holderAddToken(token)); } catch (e) { flash(e.message); } finally { setBusy(false); }
+            }}>{busy ? "Opening Xaman…" : "Add the token in Xaman"}</Button></div>)}
+          {addReq && (
+            <XamanRequest req={addReq} token={token} title="Add the token in Xaman" check={(uuid) => api.holderAddTokenCheck(token, uuid)}
+              onSigned={() => { setAddReq(null); flash("Added. The registry sends your units to your wallet within a minute or two."); setTimeout(load, 4000); }}
+              onCancel={() => setAddReq(null)}>
+              Approve it in Xaman from {short(me.connected || me.wallet)}. It adds the token for {rec.bond} to your wallet so your units can be sent there; it moves nothing out of it.
+            </XamanRequest>)}
+          <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 8, lineHeight: 1.5, wordBreak: "break-all" }}>In another XRPL wallet: {bondToken?.optIn}</div>
+        </div>)}
+      {(me?.wallet || me?.connected) && held.some((h) => h.heldByRegistry) && rec.status === "Accepted" && at !== "xrpl" && (
         <div className="mt-3" style={{ fontSize: 13, color: T.ink, lineHeight: 1.6 }}>Waiting for your wallet to add the token. {bondToken?.optIn}</div>)}
       {me?.request && (
         <div className="mt-3" style={{ fontSize: 13, color: T.ink, lineHeight: 1.6 }}>
@@ -573,7 +592,7 @@ function HolderUnits({ rec, nfts, ledger, token, flash }) {
 }
 
 /** A request waiting in Xaman: its QR code and link, checked every couple of seconds until it's answered. */
-function XamanRequest({ req, token, title, children, onSigned, onCancel }) {
+function XamanRequest({ req, token, title, children, onSigned, onCancel, check }) {
   const [state, setState] = useState("pending");
   const [err, setErr] = useState("");
   useEffect(() => {
@@ -581,7 +600,7 @@ function XamanRequest({ req, token, title, children, onSigned, onCancel }) {
     const tick = async () => {
       if (stop) return;
       try {
-        const r = await api.holderXamanCheck(token, req.uuid);
+        const r = await (check ? check(req.uuid) : api.holderXamanCheck(token, req.uuid));
         if (stop) return;
         if (r.state === "signed") { stop = true; return onSigned(req.uuid, r.account); }
         if (r.state !== "pending") { stop = true; return setState(r.state); }

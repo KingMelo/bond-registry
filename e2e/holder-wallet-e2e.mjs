@@ -178,6 +178,37 @@ const rep = await call(H, "POST", "/api/holder/wallet/finish", { token: s.token,
 ok(rep.wallet === OTHER && rep.replaced === WALLET, "approved by the current wallet, the new one replaces it");
 ok((await st()).events.some((x) => x.id === A1 && x.ev === "WalletReplaced"), "recorded as a replacement");
 
+// 4b. A lost wallet: the issuer resets it at the assignee's signed request. The access code alone
+// works again until they connect a new one, with no approval from the lost wallet.
+{
+  const reset = (body) => tryCall(I, "POST", "/api/issuer/record/wallet-reset", { issuer: issuerId, id: A1, ...body });
+  e = await reset({ reason: "Phone lost; the Xaman account can't be recovered.", });
+  ok(e?.status === 400, "a reset needs the assignee's signed request (" + e?.status + ")");
+  e = await reset({ reason: "lost", docHash: H32() });
+  ok(e?.status === 400, "and a reason (" + e?.status + ")");
+  e = await tryCall(H, "POST", "/api/issuer/record/wallet-reset", { issuer: issuerId, id: A1, reason: "Phone lost; the Xaman account can't be recovered.", docHash: H32() });
+  ok(!!e, "the assignee portal can't reset a wallet (" + e?.status + ")");
+  const req = H32();
+  e = await reset({ reason: "Phone lost; the Xaman account can't be recovered.", docHash: req, docFile: "request.pdf" });
+  ok(!e, "the issuer resets it");
+  const ir = (await st()).reg.find((x) => x.id === A1);
+  ok(ir.wallet === null && ir.walletResets?.[0]?.address === OTHER && ir.walletResets[0].docHash === req, "the wallet is off the record; the reset is kept with the request's hash");
+  ok((await st()).events.some((x) => x.id === A1 && x.ev === "WalletReset" && x.ref.includes(OTHER)) && (await hrec(A1)).walletConnected === false,
+    "the public history shows the reset");
+  e = await reset({ reason: "Phone lost; the Xaman account can't be recovered.", docHash: H32() });
+  ok(e?.status === 409, "with no wallet connected there's nothing to reset (" + e?.status + ")");
+  // The access code alone confirms acts again.
+  const lockR = (r) => [{ ...r, status: "Locked", lockKind: "sale", lockReason: "Listing it", lockedOn: "now" }];
+  const r1 = await hsave(s.token, lockR(await hrec(A1)));
+  ok((await hrec(A1)).status === "Locked" && !r1.sign.some((x) => x.wallet), "after the reset the access code confirms acts again");
+  await hsave(s.token, [{ ...(await hrec(A1)), status: "Accepted", lockKind: null, lockReason: null, lockedOn: null }]);
+  // A new wallet connects without the lost one's approval.
+  w = await call(H, "POST", "/api/holder/wallet/start", { token: s.token });
+  approve(w.uuid, WALLET);
+  const fin2 = await call(H, "POST", "/api/holder/wallet/finish", { token: s.token, uuid: w.uuid });
+  ok(fin2.wallet === WALLET && !fin2.needsApproval && !fin2.replaced, "a new wallet connects without the lost one's approval");
+}
+
 // 5. In the portal: open with the code, connect, then accept with an approval in Xaman.
 const A2 = "PENS-0001-BD-A00002", CODE2 = "MNPQ-RSTV-WXYZ-2345";
 await issue(A2, CODE2);

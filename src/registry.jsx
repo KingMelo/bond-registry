@@ -50,6 +50,7 @@ export const api = {
   signIn: (id, passkey) => call("POST", "/api/holder/signin", { id, passkey }),
   holderPrepare: (body) => call("POST", "/api/holder/prepare", body),
   holderStart: (id, link) => call("POST", "/api/holder/start", link ? { link } : { id }),
+  walletReset: (issuer, id, body) => call("POST", "/api/issuer/record/wallet-reset", { issuer, id, ...body }),
   mailingReturned: (issuer, id, body) => call("POST", "/api/issuer/record/mailing-returned", { issuer, id, ...body }),
   holderMailingReturned: (token, id, body) => call("POST", "/api/holder/mailing-returned", { token, id, ...body }),
   deleteRecord: (issuer, id) => call("POST", "/api/issuer/record/delete", { issuer, id }),
@@ -95,6 +96,8 @@ export const api = {
   nftReissue: (issuer, ref) => call("POST", "/api/issuer/nft/reissue", { issuer, ref }),
   nftAcceptLink: (issuer, ref) => call("POST", "/api/issuer/nft/accept-link", { issuer, ref }),
   holderNftWallet: (token, wallet, ledger) => call("POST", "/api/holder/nft/wallet", { token, wallet, ...(ledger ? { ledger } : {}) }),
+  holderAddToken: (token) => call("POST", "/api/holder/units/add-token", { token }),
+  holderAddTokenCheck: (token, uuid) => call("POST", "/api/holder/units/add-token/check", { token, uuid }),
   holderNftAccept: (token) => call("POST", "/api/holder/nft/accept-link", { token }),
   // platform console
   summary: () => call("GET", "/api/platform/summary"),

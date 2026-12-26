@@ -298,6 +298,47 @@ function MailingReturned({ a, issuerId, reload, flash }) {
   );
 }
 
+/** Resetting a lost wallet, at the assignee's signed request: the connected wallet comes off the record,
+ *  the access code alone opens it again, and units in the old wallet go back to the registry's custody. */
+function WalletReset({ a, issuerId, reload, flash }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [doc, setDoc] = useState(null);
+  const [busy, setBusy] = useState(false);
+  if (!a.wallet || TERMINAL.includes(a.status)) return null;
+  if (!open) return (
+    <div className="mt-5" data-testid="wallet-reset">
+      <TextBtn onClick={() => setOpen(true)}>The assignee lost their wallet</TextBtn>
+    </div>
+  );
+  return (
+    <div className="mt-5" data-testid="wallet-reset">
+      <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, marginBottom: 8 }}>Reset the assignee's wallet</div>
+      <Note kind="caution">
+        Only on the assignee's signed request. The wallet {a.wallet} comes off {a.id}: the access code on their letter alone
+        opens it and confirms their acts again, until they connect a new wallet. Anything held in the old wallet is taken back
+        into the registry's custody and goes to the new wallet once it's connected. The reset is shown on the record's public history.
+      </Note>
+      <div className="mt-3">
+        <FileHash label="The assignee's signed request" value={doc} onChange={setDoc}
+          hint="Their letter or affidavit asking for the reset. Hashed here; only the hash is kept." />
+        <Field label="Why it's being reset" value={reason} onChange={setReason} placeholder="e.g. Phone lost; the Xaman account can't be recovered" />
+        <div className="flex gap-3">
+          <Button danger disabled={busy || !doc || reason.trim().length < 20} onClick={async () => {
+            setBusy(true);
+            try { await api.walletReset(issuerId, a.id, { reason: reason.trim(), docHash: doc.hash, docFile: doc.name }); await reload(); }
+            catch (e) { setBusy(false); return flash(e.message); }
+            setBusy(false); setOpen(false); setReason(""); setDoc(null);
+            flash("Wallet reset. The assignee's access code opens " + a.id + " again; they can connect a new wallet.");
+          }}>{busy ? "Saving…" : "Reset the wallet"}</Button>
+          <Button variant="quiet" onClick={() => setOpen(false)}>Cancel</Button>
+        </div>
+        {reason.trim().length > 0 && reason.trim().length < 20 && <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 6 }}>At least 20 characters.</div>}
+      </div>
+    </div>
+  );
+}
+
 /** A record's own link on the assignee portal: random, so nobody reaches its sign-in by guessing a record number. */
 function RecordLink({ issuerId, id, links, setLinks, flash }) {
   const link = links[id];
@@ -1489,6 +1530,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
             {a.status === "Issued" && (a.deliveryRef || a.instrumentMail || a.passkeyMail) && !a.receiptRef && !a.receivedOn && (
               <MailingReturned a={a} issuerId={issuerId} reload={reload} flash={flash} />
             )}
+            <WalletReset a={a} issuerId={issuerId} reload={reload} flash={flash} />
 
             {mailingMissing(a) && (
               <div className="mt-5">

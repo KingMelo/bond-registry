@@ -58,6 +58,18 @@ export async function readSignIn(uuid) {
   return { state: "pending" };
 }
 
+/** Where a transaction request stands: pending, expired, cancelled, rejected, or signed (with its txid). */
+export async function readPayload(uuid) {
+  const r = await call("payload/" + encodeURIComponent(uuid));
+  const m = r.meta || {};
+  if (m.uuid !== uuid) throw new XamanError("Xaman returned a different request.");
+  if (m.signed) return { state: "signed", account: r.response?.account || null, txid: r.response?.txid || null, type: r.payload?.tx_type || null };
+  if (m.cancelled) return { state: "cancelled" };
+  if (m.expired) return { state: "expired" };
+  if (m.resolved) return { state: "rejected" };
+  return { state: "pending" };
+}
+
 /** Xaman's KYC flag for the account; null when Xaman couldn't be asked. */
 export async function kycApproved(account) {
   if (!R_ADDRESS.test(account)) return null;

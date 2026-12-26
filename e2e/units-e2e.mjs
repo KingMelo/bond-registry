@@ -113,7 +113,18 @@ ok(e?.status === 403, "the access code alone can't name a wallet: it's connected
 ok((await connectWallet(hcall, xaman, si.token, W.classicAddress)).wallet === W.classicAddress, "the holder connects their wallet with Xaman");
 await sleep(12000);
 ok((await held(R, "xrpl")).some((h) => h.heldByRegistry), "until the wallet opts in to the token, the registry keeps holding the units");
-for (const w of [W, X, W2]) ok(await xsend(w, { TransactionType: "MPTokenAuthorize", MPTokenIssuanceID: mpt }) === "tesSUCCESS", "a wallet opts in to the bond's token");
+// The portal asks Xaman to add the token to the connected wallet (the stand-in Xaman doesn't submit, so the wallet sends the same transaction itself).
+{
+  const add = await hcall("/api/holder/units/add-token", { token: si.token });
+  const tx = xaman.payloads.get(add.uuid).txjson;
+  ok(tx.TransactionType === "MPTokenAuthorize" && tx.MPTokenIssuanceID === mpt && tx.Account === W.classicAddress,
+    "the portal's \"Add the token in Xaman\" asks the connected wallet to add the bond's token");
+  ok((await hcall("/api/holder/units/add-token/check", { token: si.token, uuid: add.uuid })).state === "pending", "it waits for the approval");
+  ok(await xsend(W, tx) === "tesSUCCESS", "approved, the wallet adds the token");
+  xaman.approve(add.uuid, W.classicAddress);
+  ok((await hcall("/api/holder/units/add-token/check", { token: si.token, uuid: add.uuid })).state === "signed", "the portal sees it's signed and asks for a sync");
+}
+for (const w of [X, W2]) ok(await xsend(w, { TransactionType: "MPTokenAuthorize", MPTokenIssuanceID: mpt }) === "tesSUCCESS", "a wallet opts in to the bond's token");
 await until("units in W", async () => (await mptOf(W.classicAddress, mpt)) === 170000);
 ok(!!(await until("the register sees them in W", async () => (await held(R, "xrpl")).some((h) => h.address === W.classicAddress && h.units === 170000))),
   "the 170,000 units are in the holder's wallet, and the register knows it");
