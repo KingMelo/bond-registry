@@ -128,6 +128,7 @@ await page.getByLabel("Legal name").fill("Company D, LLC");
 await page.getByLabel("Attention of").fill("M. Doe");
 await page.getByLabel("Mailing address").fill("Company D, LLC\n1 Main St\nDover, DE 19901");
 await page.locator('input[type="file"]').first().setInputFiles({ name: "assignment-to-company-d.pdf", mimeType: "application/pdf", buffer: Buffer.from("signed assignment to D") });
+await page.getByLabel("Email for questions").fill("questions@company-a.test");
 await page.getByRole("button", { name: "Create the assignment" }).click();
 const childDoc = "0x" + crypto.createHash("sha256").update("signed assignment to D").digest("hex");
 const child = await until(async () => (await call(H, "GET", "/api/state")).reg.find((a) => a.id === CHILD));

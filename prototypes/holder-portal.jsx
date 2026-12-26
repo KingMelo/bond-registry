@@ -1051,6 +1051,12 @@ export default function HolderPortal() {
   const [aPosition, setAPosition] = useState("");
   const [aAddress, setAAddress] = useState("");
   const [aDoc, setADoc] = useState(null); // the signed assignment to the new party
+  // What the packet prints for this assignor, as the issuer's does for its own: who sends it, and the email for questions.
+  const [aSentBy, setASentBy] = useState("");
+  const [aEmail, setAEmail] = useState("");
+  // The UCC-3, if it's filed already (otherwise recorded on the assignment later).
+  const [aUcc, setAUcc] = useState("");
+  const [aUccDoc, setAUccDoc] = useState(null);
   const [aErr, setAErr] = useState("");
   const [childIssued, setChildIssued] = useState(null);
   // The new assignee's access code, shown once on this screen once the assign-out is saved.
@@ -1060,15 +1066,16 @@ export default function HolderPortal() {
   // A new address given when a mailing came back: the portal never shows addresses, so the reprint takes it from here.
   const [newAddress, setNewAddress] = useState({});
   // The mailing packet for an assign-out this assignee made: one letter with everything, the code included.
-  function printFor(c, code, link) {
+  function printFor(c, code, link, sent = {}) {
     try {
+      const issuerMail = issuers.find((i) => i.id === bonds.find((b) => b.id === c.bond)?.issuerId)?.contactEmail;
       printPacket({ rec: c, code, link, token: packetToken(nfts, nftLedger, c.bond), bond: bonds.find((b) => b.id === c.bond), from: open?.party || c.assignor,
-        issuer: issuerOf(c), contact: issuers.find((i) => i.id === bonds.find((b) => b.id === c.bond)?.issuerId)?.contactEmail, site: window.location.origin, days: responseDays });
+        sentBy: sent.sentBy || c.sentBy || undefined, issuer: issuerOf(c), contact: sent.questionsTo || c.questionsTo || issuerMail, site: window.location.origin, days: responseDays });
     } catch (e) { flash(e.message); }
   }
 
   async function showTransferCode(c) {
-    try { const r = await api.assigneeCode(session.current?.token, c.id); setListCodes((m) => ({ ...m, [c.id]: { code: r.code, link: r.link } })); }
+    try { const r = await api.assigneeCode(session.current?.token, c.id); setListCodes((m) => ({ ...m, [c.id]: { code: r.code, link: r.link, sentBy: r.sentBy, questionsTo: r.questionsTo } })); }
     catch (e) { setListCodes((m) => ({ ...m, [c.id]: { error: e.message } })); }
   }
   useEffect(() => {
@@ -1227,7 +1234,11 @@ export default function HolderPortal() {
     if (!aContact.trim()) return setAErr("Name the person the assignment is addressed to.");
     if (!aAddress.trim()) return setAErr("Add a mailing address.");
     if (!aDoc) return setAErr("Add the signed assignment. Only its SHA-256 hash is kept.");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(aEmail.trim())) return setAErr("Enter the email address " + aParty.trim() + " can write to with questions.");
+    if (aUccDoc && !aUcc.trim()) return setAErr("Enter the UCC-3 filing number, or leave the UCC-3 for later.");
+    if (aUcc.trim() && !aUccDoc) return setAErr("Attach the filed UCC-3, or leave the UCC-3 for later.");
     setAErr("");
+    const sender = (aSentBy.trim() || open.contact || "").trim();
 
     const child = {
       id: nextChildId(reg, open.id), // a branch of the record it comes from: A00001-1, A00001-1-1, …
@@ -1247,6 +1258,10 @@ export default function HolderPortal() {
       docHash: aDoc.hash, // SHA-256 of the signed child instrument
       docFile: aDoc.name,
       filingRef: null,
+      ...(aUcc.trim() ? { filingNumber: aUcc.trim(), filingDoc: aUccDoc.hash, filingFile: aUccDoc.name, filedBy: open.party, filedOn: today() } : {}),
+      // Printed on the packet: "Sent by <name> for <assignor>", and where to write with questions.
+      sentBy: sender ? sender + " for " + open.party : open.party,
+      questionsTo: aEmail.trim(),
       deliveryRef: null,
       lockReason: null,
       lockedOn: null,
@@ -1259,7 +1274,7 @@ export default function HolderPortal() {
     ]);
     emit(child.bond, child.id, "AssignedOut", "RELAYER", child.docHash);
     setChildIssued(child); setChildCode(null);
-    setAUnits(""); setAParty(""); setAContact(""); setAPosition(""); setAAddress(""); setADoc(null);
+    setAUnits(""); setAParty(""); setAContact(""); setAPosition(""); setAAddress(""); setADoc(null); setAUcc(""); setAUccDoc(null);
     setView("childIssued");
     if (canton?.enabled && canton.party) runCanton({ wait: true });
   }
@@ -1298,8 +1313,8 @@ export default function HolderPortal() {
   }
 
   function cancelAssignOut(child) {
-    // Only until the assignee has opened it with their access code.
-    if (child.status !== "Issued" || child.opened) return;
+    // As the issuer deletes its own: until a delivery receipt is recorded.
+    if (child.status !== "Issued" || child.receiptRef || child.receivedOn) return;
     if (open.status === "PendingRedemption") return;
     // Units go back; the parent's status is never touched, so a lock stays a lock.
     setReg((r) => r.map((a) => {
@@ -1754,7 +1769,7 @@ export default function HolderPortal() {
                         <div style={{ fontSize: 12, color: T.inkSoft, marginBottom: 4 }}>{c.party}'s access code: it's printed on the mailing packet you send with your signed instrument. It's shown until they open their assignment with it.</div>
                         <div className="px-3 py-2 text-center" style={{ border: "2px solid " + T.ink, borderRadius: 2, fontSize: 20, letterSpacing: "0.08em",
                           color: T.ink, fontVariantNumeric: "tabular-nums", userSelect: "all" }}>{listCodes[c.id].code}</div>
-                        <div className="mt-2"><Button variant="quiet" onClick={() => printFor(newAddress[c.id] ? { ...c, address: newAddress[c.id] } : c, listCodes[c.id].code, listCodes[c.id].link)}>Print mailing packet</Button></div>
+                        <div className="mt-2"><Button variant="quiet" onClick={() => printFor(newAddress[c.id] ? { ...c, address: newAddress[c.id] } : c, listCodes[c.id].code, listCodes[c.id].link, listCodes[c.id])}>Print mailing packet</Button></div>
                       </div>
                     ) : listCodes[c.id]?.error ? (
                       <div style={{ fontSize: 12, color: T.inkSoft, lineHeight: 1.5 }}>{listCodes[c.id].error}</div>
@@ -1778,16 +1793,16 @@ export default function HolderPortal() {
                 {c.filingNumber && (
                   <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 8 }}>UCC-3 {c.filingNumber}{c.filedBy ? " · filed by " + c.filedBy : ""}</div>
                 )}
-                {c.status === "Issued" && !c.deviceKey?.fingerprint && (
+                {c.status === "Issued" && !c.receiptRef && !c.receivedOn && (
                   <div className="mt-3">
                     <Button variant="quiet" danger onClick={() => cancelAssignOut(c)}>
                       Cancel — return {usd(c.units)}
                     </Button>
                   </div>
                 )}
-                {c.status === "Issued" && c.deviceKey?.fingerprint && (
+                {c.status === "Issued" && (c.receiptRef || c.receivedOn) && (
                   <div style={{ fontSize: 12, color: T.inkSoft, marginTop: 8, lineHeight: 1.5 }}>
-                    {c.party} has claimed it. Only they can accept or reject it now; you can no longer cancel it.
+                    {c.party}'s delivery receipt is recorded. Only they can accept or reject it now; you can no longer cancel it.
                   </div>
                 )}
               </div>
@@ -1807,9 +1822,10 @@ export default function HolderPortal() {
               From {open.id}. You hold {usd(open.units)}.
             </p>
 
-            <Note kind="caution">
-              You will never see the assignee's access code. The issuer verifies them and mails it
-              directly, so the portion you transfer leaves your control entirely.
+            <Note>
+              You're the assignor for this portion, with the same steps the issuer has for its own: the register makes the
+              assignee's access code, you print the mailing packet with it, mail it with your signed instrument, and record the
+              mailing and the UCC-3. You can cancel it and take the amount back until a delivery receipt is recorded.
             </Note>
 
             <div className="mt-5">
@@ -1826,6 +1842,18 @@ export default function HolderPortal() {
               placeholder={"Company E, LLC\nAttn: name, position\nStreet\nCity, State ZIP"} />
             <DocDrop label="Signed assignment" value={aDoc} onChange={(v) => { setADoc(v); setAErr(""); }}
               hint="The assignment you signed to this party. It's hashed on this device; only the hash is kept." />
+
+            <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, margin: "16px 0 12px" }}>On the mailing packet</div>
+            <Field label="Sent by" value={aSentBy} onChange={setASentBy} placeholder={open.contact || "Your name"}
+              hint={"Printed as \"Sent by " + ((aSentBy.trim() || open.contact || "your name") + " for " + open.party) + "\"."} />
+            <Field label="Email for questions" value={aEmail} onChange={(v) => { setAEmail(v); setAErr(""); }} placeholder="questions@example.com"
+              hint="Printed on the packet for the assignee to write to. It isn't shown on the public register." />
+
+            <div style={{ fontFamily: serif, fontSize: 17, color: T.ink, margin: "16px 0 12px" }}>UCC-3</div>
+            <Field label="UCC-3 filing number" value={aUcc} onChange={(v) => { setAUcc(v); setAErr(""); }} placeholder="e.g. 2026 4417 0091" mono
+              hint="If it's filed already. Otherwise leave it blank and record it on the assignment once it is." />
+            <DocDrop label="Filed UCC-3 (acknowledgment copy)" value={aUccDoc} onChange={(v) => { setAUccDoc(v); setAErr(""); }}
+              hint="Hashed on this device; only the hash is kept, with the filing number." />
 
             <div className="mb-4">
               <Note>
@@ -1878,13 +1906,13 @@ export default function HolderPortal() {
                     fontSize: 24, letterSpacing: "0.08em", color: T.ink, fontVariantNumeric: "tabular-nums", userSelect: "all" }}>
                     {childCode.code}
                   </div>
-                  <div className="mb-3"><Button onClick={() => printFor({ ...childIssued, ...(reg.find((x) => x.id === childIssued.id) || {}), address: childIssued.address }, childCode.code, childCode.link)}>Print mailing packet</Button></div>
+                  <div className="mb-3"><Button onClick={() => printFor({ ...childIssued, ...(reg.find((x) => x.id === childIssued.id) || {}), address: childIssued.address }, childCode.code, childCode.link, childIssued)}>Print mailing packet</Button></div>
                   <Note kind="warn">
                     <strong style={{ fontWeight: 600 }}>Keep it private.</strong> Print the mailing packet: one letter with the
                     assignment's entries, its own link and this code. Send it with your signed instrument to {childIssued.party} in one certified
                     mailing, then record its delivery receipt below. {childIssued.party} opens the link on the letter, enters
-                    this code, and can connect their wallet to receive the units. You can show the code again from your
-                    record until they first open it.
+                    this code, and can connect their wallet to receive the units. You can show the code and print the packet
+                    again from your record at any time.
                   </Note>
                   {(() => { const cur = reg.find((x) => x.id === childIssued.id) || childIssued;
                     return <MailingRow rec={cur} onSave={(f) => recordMailingOf(cur, f)} />; })()}
@@ -1894,8 +1922,8 @@ export default function HolderPortal() {
 
             <div className="mt-4">
               <Note kind="caution">
-                You can cancel this yourself and take the {usd(childIssued.units)} back only until{" "}
-                {childIssued.party} first opens it with the access code. After that only they can accept or
+                You can cancel this yourself and take the {usd(childIssued.units)} back until{" "}
+                {childIssued.party}'s delivery receipt is recorded. After that only they can accept or
                 reject it.
               </Note>
             </div>

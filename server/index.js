@@ -62,7 +62,7 @@ const SECRET_KEYS = ["passkey", "credLocked", "hasPasskey", "attempts", "chain",
   // A pledge's lender's passkey, and whether they've claimed it (shown, never taken from a page).
   "lender", "pledgeClaimed"];
 // Contact details and mail numbers stay out of the public holder portal.
-const HOLDER_HIDDEN = ["address", "instrumentMail", "passkeyMail", "receiptMail", "requestedContact", "returnedMailings"];
+const HOLDER_HIDDEN = ["address", "instrumentMail", "passkeyMail", "receiptMail", "requestedContact", "returnedMailings", "questionsTo", "sentBy"];
 // Issuer codes that would be confusing or are kept for the platform.
 const RESERVED_CODES = ["ADMIN", "TEST", "DEMO", "NULL", "ROOT", "SYSTEM"];
 // Issuers whose records the public registry shows. A suspended issuer's history stays verifiable.
@@ -884,8 +884,25 @@ if (APP === "holder") {
         // The assignor can only cancel an assign-out; the parent of a new holder only closes when emptied.
         if (role === "assignor" && before && a.status !== before.status && a.status !== "Cancelled") throw new Reject(403, "Only the new assignee can do that.");
         if (role === "assignor" && before && a.status === "Cancelled" && before.status !== "Cancelled") a.cancelledBy = "assignor";
-        if (role === "assignor" && before && a.status === "Cancelled" && openedBy(before))
-          throw new Reject(409, a.party + " has already opened " + a.id + " with their access code; only they can accept or reject it now.");
+        // As the issuer deletes its own: until a delivery receipt is recorded.
+        if (role === "assignor" && before && a.status === "Cancelled" && before.status !== "Cancelled" && (before.receiptRef || before.receivedOn))
+          throw new Reject(409, a.party + "'s delivery receipt is recorded for " + a.id + "; only they can accept or reject it now.");
+        // A new assign-out: what its packet prints (who sends it, and the email for questions), and its
+        // UCC-3 if it's filed already. The assignor does for their portion what the issuer does for its own.
+        if (role === "assignor" && !before) {
+          a.questionsTo = String(a.questionsTo || "").trim();
+          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a.questionsTo) || a.questionsTo.length > 200)
+            throw new Reject(400, "Enter the email address the assignee can write to with questions.");
+          a.sentBy = String(a.sentBy || "").replace(/\s+/g, " ").trim().slice(0, 200) || null;
+          if (a.filingNumber || a.filingDoc) {
+            a.filingNumber = String(a.filingNumber || "").trim();
+            if (!a.filingNumber) throw new Reject(400, "Enter the UCC-3 filing number.");
+            if (!records.isHash(a.filingDoc)) throw new Reject(400, "Attach the filed UCC-3. Only its SHA-256 is kept.");
+            a.filedBy = a.assignor; a.filedOn = a.filedOn || stampNow().replace(/ \d\d:\d\d$/, "");
+          } else for (const k of FILING_FIELDS) delete a[k];
+        }
+        // Those stay as the assignor set them (the page doesn't get them back).
+        if (before) for (const k of ["questionsTo", "sentBy"]) { if (before[k] === undefined) delete a[k]; else a[k] = before[k]; }
         if (role === "holder" && before?.origin === "AssignOut" && a.status === "Cancelled") throw new Reject(403, "The assignee can reject it, not cancel it.");
         if (role === "parent" && a.status !== before.status && !(a.status === "Superseded" && Number(a.units) === 0)) throw new Reject(403, "You can't change " + a.id + ".");
         if (role === "holder" && a.status === "Accepted" && before?.status === "Issued") Object.assign(a, { effective: "holder" });
@@ -1285,7 +1302,8 @@ if (APP === "holder") {
       if (!row) throw new Reject(openedBy(d) ? 409 : 404, openedBy(d) ? d.party + "'s access code isn't on file: it was opened before codes were kept." : "Not saved yet.");
       const code = unseal(row.sealed);
       await c.query("update sealed_codes set revealed_at = coalesce(revealed_at, now()), revealed_by = coalesce(revealed_by, 'assignor') where id = $1", [id]);
-      return { code, link: await linkOf(c, id) };
+      // What the assignor's packet prints, as they set it (kept off the public register).
+      return { code, link: await linkOf(c, id), questionsTo: d.questionsTo || null, sentBy: d.sentBy || null };
     });
     res.json(out);
   }));

@@ -267,7 +267,7 @@ ok(pub.nfts?.length >= 5 && pub.nfts.every((x) => !("setting" in x) && !("error"
     return hcall("/api/commit", { ...full, assertions: [] });
   };
   const a1 = (await hst()).reg.find((a) => a.id === "KPII-0001-BD-A00001");
-  const child = { id: "KPII-0001-BD-A00001-1", bond: "KPII-0001-BD", parent: a1.id, origin: "AssignOut", assignor: "Company A", party: "Company F",
+  const child = { id: "KPII-0001-BD-A00001-1", bond: "KPII-0001-BD", parent: a1.id, origin: "AssignOut", questionsTo: "questions@company-a.test", assignor: "Company A", party: "Company F",
     contact: "R", position: "", address: "addr", units: 3000000, issuedUnits: 3000000, status: "Issued", created: "Dec 21, 2026",
     accepted: null, docHash: "0x" + "ab".repeat(32), filingRef: null, deliveryRef: null };
   await hsave(tok, null, { reg: [{ ...a1, units: a1.units - 3000000 }, child],

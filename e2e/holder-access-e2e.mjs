@@ -132,7 +132,7 @@ ok((await hrec(a1.id)).status === "Accepted", "the assignee's acceptance is save
 
 // 4. Assign out $10.40 (by the assignor). It's open to the assignee at once.
 a1 = await hrec(a1.id);
-const child = { id: "PENS-0001-BD-A00001-1", bond: "PENS-0001-BD", parent: a1.id, origin: "AssignOut", assignor: "Company A", party: "Company D",
+const child = { id: "PENS-0001-BD-A00001-1", bond: "PENS-0001-BD", parent: a1.id, origin: "AssignOut", questionsTo: "questions@company-a.test", assignor: "Company A", party: "Company D",
   contact: "M", position: "", address: "addr", units: 1040, issuedUnits: 1040, status: "Issued", created: "Nov 9, 2026",
   accepted: null, docHash: H32(), filingRef: null, deliveryRef: null };
 e = await hsave(s1.token, phone, { reg: [{ ...a1, units: a1.units - 1040 }, { ...child, id: "PENS-0001-BD-A00009" }] }).then(() => null, (x) => x);
@@ -162,9 +162,6 @@ const s2 = await signIn(child.id, CODE2);
 {
   ok((await call(H, "POST", "/api/holder/signin", { id: child.id, passkey: CODE2 })).ok, "the new assignee's code keeps opening their assignment");
   ok((await call(H, "POST", "/api/holder/assignee-code", { token: s1.token, id: child.id })).code === CODE2, "once they've opened it, the assignor can still show their code");
-  const cur = await hrec(child.id), par = await hrec(a1.id);
-  const cancel = await hsave(s1.token, phone, { reg: [{ ...cur, status: "Cancelled" }, { ...par, units: par.units + 1040 }] }).then(() => null, (x) => x);
-  ok(cancel?.status === 409, "and can't cancel it: only the assignee answers it now (" + cancel?.status + ")");
 }
 a1 = await hrec(a1.id); c2 = await hrec(child.id);
 e = await tryCall(H, "POST", "/api/commit", { token: s2.token, reg: [{ ...a1, party: "Company D" }], events: [] });
@@ -338,7 +335,7 @@ ok((await st()).events.filter((e) => e.id === "PENS-0001-BD-A00004" && e.ev === 
 // 8b. It repeats: the holder of A00003 (in effect, on their new phone) assigns out in turn.
 {
   const a3 = await hrec("PENS-0001-BD-A00003");
-  const g = { id: "PENS-0001-BD-A00003-1", bond: "PENS-0001-BD", parent: a3.id, origin: "AssignOut", assignor: "Company A", party: "Company E",
+  const g = { id: "PENS-0001-BD-A00003-1", bond: "PENS-0001-BD", parent: a3.id, origin: "AssignOut", questionsTo: "questions@company-a.test", assignor: "Company A", party: "Company E",
     contact: "N", position: "", address: "addr", units: 2500, issuedUnits: 2500, status: "Issued", created: "Nov 10, 2026",
     accepted: null, docHash: H32(), filingRef: null, deliveryRef: null };
   await hsave(s3b.token, fresh, { reg: [{ ...a3, units: a3.units - 2500 }, g], events: [ev(a3.bond, g.id, "AssignedOut")] });
@@ -392,6 +389,41 @@ ok((await st()).events.filter((e) => e.id === "PENS-0001-BD-A00004" && e.ev === 
   gr = await hrec(g.id);
   e = await hsave(s3b.token, fresh, { reg: [{ ...gr, filingNumber: "UCC3-OTHER", filingDoc: H32() }] }).then(() => null, (x) => x);
   ok(e?.status === 409, "it's recorded once (" + e?.status + ")");
+}
+
+// 8b2. The assignor has the issuer's steps for their portion: the packet's sender and questions email,
+// the UCC-3 at creation, and cancelling until a delivery receipt is recorded (opened or not).
+{
+  let a3 = await hrec("PENS-0001-BD-A00003");
+  const mk = (n, extra = {}) => ({ id: "PENS-0001-BD-A00003-" + n, bond: "PENS-0001-BD", parent: a3.id, origin: "AssignOut", assignor: "Company A", party: "Company H",
+    contact: "H", position: "", address: "addr", units: 1000, issuedUnits: 1000, status: "Issued", created: "Nov 12, 2026",
+    accepted: null, docHash: H32(), filingRef: null, deliveryRef: null, ...extra });
+  e = await hsave(s3b.token, fresh, { reg: [{ ...a3, units: a3.units - 1000 }, mk(2)] }).then(() => null, (x) => x);
+  ok(e?.status === 400 && /email/.test(e.message), "a new assign-out needs the email its packet prints for questions (" + e?.status + ")");
+  const udoc = H32();
+  await hsave(s3b.token, fresh, { reg: [{ ...a3, units: a3.units - 1000 }, mk(2, { questionsTo: "ops@company-a.test", sentBy: "Pat Lee for Company A",
+    filingNumber: "UCC3-2026-0777", filingDoc: udoc, filingFile: "ucc3.pdf" })], events: [ev(a3.bond, "PENS-0001-BD-A00003-2", "AssignedOut")] });
+  const h = await rec("PENS-0001-BD-A00003-2");
+  ok(h.filingRef === records.filingRef(h.id, "UCC3-2026-0777", udoc) && h.filedBy === "Company A", "its UCC-3 can be recorded when it's made, filed by the assignor");
+  ok(h.questionsTo === "ops@company-a.test" && h.sentBy === "Pat Lee for Company A", "the issuer sees who sends it and the email for questions");
+  const pubH = await hrec(h.id);
+  ok(!("questionsTo" in pubH) && !("sentBy" in pubH), "the public register doesn't show them");
+  const hc = await call(H, "POST", "/api/holder/assignee-code", { token: s3b.token, id: h.id });
+  ok(hc.questionsTo === "ops@company-a.test" && hc.sentBy === "Pat Lee for Company A", "the assignor gets them back with the code, for reprinting the packet");
+  // Opened by its assignee, and still the assignor can cancel it: no delivery receipt yet.
+  await signIn(h.id, hc.code);
+  ok((await hrec(h.id)).opened === true, "the new assignee has opened it");
+  a3 = await hrec(a3.id);
+  await hsave(s3b.token, fresh, { reg: [{ ...pubH, ...(await hrec(h.id)), status: "Cancelled" }, { ...a3, units: a3.units + 1000 }], events: [ev(a3.bond, h.id, "AssignOutCancelled")] });
+  ok((await hrec(h.id)).status === "Cancelled" && (await rec(h.id)).questionsTo === "ops@company-a.test", "the assignor cancels it after it's opened, before any delivery receipt; what it printed stays");
+  // With a delivery receipt recorded, it's the assignee's to answer.
+  const gcode = (await call(H, "POST", "/api/holder/assignee-code", { token: s3b.token, id: "PENS-0001-BD-A00003-1" })).code;
+  const sg = await signIn("PENS-0001-BD-A00003-1", gcode);
+  const gr = await hrec("PENS-0001-BD-A00003-1");
+  await hsave(sg.token, null, { reg: [{ ...gr, receiptMail: "9407 2222 3333", receivedOn: "2026-11-12", receiptDoc: H32(), receiptFile: "delivered.pdf" }] });
+  a3 = await hrec(a3.id);
+  e = await hsave(s3b.token, fresh, { reg: [{ ...(await hrec(gr.id)), status: "Cancelled" }, { ...a3, units: a3.units + 2500 }] }).then(() => null, (x) => x);
+  ok(e?.status === 409 && (await hrec(gr.id)).status === "Issued", "once the delivery receipt is recorded, the assignor can't cancel it (" + e?.status + ")");
 }
 
 // 8c. The assignee records their own delivery receipt (the issuer mailed A00003): once.

@@ -217,6 +217,7 @@ await page.getByLabel("Legal name").fill("Company D, LLC");
 await page.getByLabel("Attention of").fill("M. Doe");
 await page.getByLabel("Mailing address").fill("Company D, LLC\n1 Main St\nDover, DE 19901");
 await page.locator('input[type="file"]').first().setInputFiles({ name: "assignment-to-company-d.pdf", mimeType: "application/pdf", buffer: Buffer.from("signed assignment to D") });
+await page.getByLabel("Email for questions").fill("questions@company-a.test");
 await page.getByRole("button", { name: "Create the assignment" }).click();
 await answerCanton(page, /Assign \$10\.40 of PENS-0001-BD-A00001 to Company D, LLC, as PENS-0001-BD-A00001-1\. New signed paper: 0x.*You keep \$9,989\.60/, "assigning out");
 const childDoc = "0x" + crypto.createHash("sha256").update("signed assignment to D").digest("hex");
@@ -422,6 +423,7 @@ await shot(page2, "c5-replaced");
     await page2.getByLabel("Attention of").fill("J. Roe");
     await page2.getByLabel("Mailing address").fill(name + "\n2 Main St\nDover, DE 19901");
     await page2.locator('input[type="file"]').first().setInputFiles({ name: "to-" + name + ".pdf", mimeType: "application/pdf", buffer: Buffer.from("signed to " + name) });
+    await page2.getByLabel("Email for questions").fill("questions@company-a.test");
     await page2.getByRole("button", { name: "Create the assignment" }).click();
   };
   // An assign-out nobody has claimed, cancelled by its assignor: one signature, the units come straight back.

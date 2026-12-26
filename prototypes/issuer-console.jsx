@@ -1279,7 +1279,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
               if (!rec) return flash("Open the record to print its packet.");
               if (!links[sheet.id]) return flash("Getting the assignee's link; try again in a moment.");
               try { needContact(); printPacket({ rec, code: sheet.passkey, link: links[sheet.id], token: packetToken(nfts, nftLedger, rec.bond), bond: bonds.find((b) => b.id === rec.bond),
-                from: rec.origin === "AssignOut" ? rec.assignor : issuerName, sentBy: sentByFor(rec.origin === "AssignOut"), issuer: issuerName, contact: issuerInfo?.contactEmail, days: responseDays }); } catch (e) { flash(e.message); }
+                from: rec.origin === "AssignOut" ? rec.assignor : issuerName, sentBy: rec.origin === "AssignOut" ? rec.sentBy || undefined : sentByFor(false), issuer: issuerName, contact: (rec.origin === "AssignOut" && rec.questionsTo) || issuerInfo?.contactEmail, days: responseDays }); } catch (e) { flash(e.message); }
             }}>Print mailing packet</Button>
             <Button variant="quiet" onClick={() => setSheet(null)}>Done</Button>
           </div>
@@ -1413,7 +1413,7 @@ export default function IssuerConsole({ issuerId, header, extraTabs = [], onIssu
                         fontSize: 22, letterSpacing: "0.08em", color: T.ink, fontVariantNumeric: "tabular-nums", userSelect: "all" }}>{shownCodes[a.id]}</div>
                       <div className="mt-3">
                         <Button onClick={() => { try { needContact(); printPacket({ rec: a, code: shownCodes[a.id], link: links[a.id], token: packetToken(nfts, nftLedger, a.bond), bond: bonds.find((b) => b.id === a.bond),
-                          from: isChild ? a.assignor : issuerName, sentBy: sentByFor(isChild), issuer: issuerName, contact: issuerInfo?.contactEmail, days: responseDays }); } catch (e) { flash(e.message); } }}>
+                          from: isChild ? a.assignor : issuerName, sentBy: isChild ? a.sentBy || undefined : sentByFor(false), issuer: issuerName, contact: (isChild && a.questionsTo) || issuerInfo?.contactEmail, days: responseDays }); } catch (e) { flash(e.message); } }}>
                           Print mailing packet
                         </Button>
                       </div>

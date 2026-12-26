@@ -136,12 +136,16 @@ await shot("4-in-effect");
 // ---- assign out $10.40 from the screen: no code to type
 await page.getByRole("button", { name: "Assign out" }).click();
 ok(!(await page.getByText(/Demo code|6-digit/).count()), "the assign-out screen asks for no typed code");
+ok(!(await page.getByText(/never see the assignee's access code|The issuer verifies them/).count()) && await page.getByText(/same steps the issuer has for its own/).count() === 1,
+  "it says the assignor has the issuer's steps for their portion, not that the issuer takes over");
 await page.getByLabel("Amount to assign").fill("10.40");
 await page.getByLabel("Legal name").fill("Company D, LLC");
 await page.getByLabel("Attention of").fill("M. Doe");
 await page.getByLabel("Mailing address").fill("Company D, LLC\n1 Main St\nDover, DE 19901");
 await page.locator('input[type="file"]').first().setInputFiles({ name: "assignment-to-company-d.pdf", mimeType: "application/pdf", buffer: Buffer.from("signed assignment") });
 await shot("5-assign-out");
+await page.getByLabel("Sent by").fill("Pat Lee");
+await page.getByLabel("Email for questions").fill("questions@company-a.test");
 await page.getByRole("button", { name: "Create the assignment" }).click();
 let child = null;
 for (let i = 0; i < 30 && !child; i++) { await page.waitForTimeout(500); child = (await call(H, "GET", "/api/state")).reg.find((a) => a.parent === A1 && a.origin === "AssignOut"); }
@@ -161,6 +165,8 @@ let QR_LINK = ""; // the assignment's own link, as the packet prints it
   ok(txt.includes(child.id) && txt.includes("$10.40") && txt.includes("Company D, LLC") && txt.includes(TRANSFER)
     && /\/assignee/.test(txt) && /255 characters/.test(txt) && /response isn't required/.test(txt) && !/30 days/.test(txt) && (await pop.locator("section.page").count()) === 1,
     "the mailing packet prints one letter with the entries, instructions and the code");
+  ok(/Questions about this assignment: email questions@company-a.test/.test(txt) && /Sent by Pat Lee for Company A/.test(txt),
+    "it's sent by the assignor's person, with the assignor's email for questions");
   ok(await pop.locator("header .qr svg").count() === 1 && /Your assignment's page/.test(txt), "the letter has a QR code under the date");
   QR_LINK = (txt.match(/https?:\/\/\S+\/assignee\/[a-z2-9]{20}/) || [""])[0];
   ok(!!QR_LINK && !QR_LINK.includes(child.id), "the letter prints the assignment's own link, not its number: " + QR_LINK);
